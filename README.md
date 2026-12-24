@@ -7,22 +7,40 @@
 | 중개 서버를 직접 운영한다 | [서버 빌드와 실행](#중개-서버-실행) · [승인과 철회](#승인과-철회) |
 | Go 프로그램에서 결과를 보고하고 상태 요청에 답한다 | [공용 세션](#공용-세션) |
 | 직접 발행·구독하고 수신 확인 시점을 제어한다 | [Go 클라이언트](#go-클라이언트) · [언어 독립 메시지 계약 v1](#메시지-계약-v1) |
+| 붙어 있지 않고 한 번씩 발행하고 받아 간다 | [https 문](#https-문) |
 
 현재 실행 가능한 업무는 `tongmun serve`다. `tongmun check`는 명세만 있으며 실행하면 미구현 오류로 종료한다. 업무 배정·제출·검증은 보류 중이다. [라이선스](LICENSE) · [제3자 고지](NOTICE)
+
+## 문 둘
+
+| 문 | 쓰는 참가자 | 인증 | 규격 |
+|---|---|---|---|
+| wss | 계속 붙어 있는 토문 | 상호 TLS | [메시지 계약 v1](#메시지-계약-v1) |
+| https | 한 번 묻고 끊는 참가자. 프론티어, 사람, 한 번 돌고 끝나는 책상토문, 셸 스크립트 | 키(Bearer) | [https 문](#https-문) |
+
+통문은 어느 문으로 들어왔든 똑같이 확인하고, 기록하고, 넘긴다. `reply_to`가 없는 메시지는 주제의 구독자에게, [답](#답)은 요청한 쪽에만 간다. 명령 인터페이스는 따로 없다. 발행이 곧 명령이다. 승인된 주제만 발행·전달한다.
+
+두 문은 포트가 다르다. https는 8444로 정해져 있고, wss는 `TONGMUN_URL`이 정한다(이 문서의 예는 8443). 어느 문에서든 다음 셋은 서로 다른 사건이다.
+
+| 사건 | 표시 | 뜻 | 뜻하지 않는 것 |
+|---|---|---|---|
+| 접수 | `accepted` | 통문이 메시지와 받을 이별 전달 기록을 저장했다 | 누가 받았다, 받을 이가 있다 |
+| 수신 확인 | `ack` → `acked` | 구독자가 메시지를 처리했거나 나중에 처리할 수 있게 저장했다 | 업무가 끝났다, 요청을 받아들였다 |
+| 업무 결과 | 구독자가 새로 발행한 메시지. `reply_to`로 요청을 가리킨다 | 그 payload에 적힌 대로다 | |
 
 ## 독립 운용과 연결
 
 **토문은 독립 운용이 기본이다.** 설치만으로 중개 서버를 찾거나 접속하지 않는다. 운영자가 연결을 명시적으로 설정한 토문만 서버에 접속한다.
 
-`tongmun serve`는 PostgreSQL에 발행 원문과 구독자별 전달·수신 확인 기록을 보존한다. 토문이 WebSocket으로 먼저 접속하고, 같은 연결로 메시지를 보내고 받는다. 토문은 수신 포트를 열지 않으며 서로의 실행 파일을 호출하거나 실행 경로를 등록하지 않는다.
+`tongmun serve`는 PostgreSQL에 발행 원문과 구독자별 전달·수신 확인 기록을 보존한다. wss 문에서는 토문이 WebSocket으로 먼저 접속하고, 같은 연결로 메시지를 보내고 받는다. 토문은 수신 포트를 열지 않으며 서로의 실행 파일을 호출하거나 실행 경로를 등록하지 않는다.
 
-계약은 WebSocket과 JSON만 전제로 한다. 어떤 언어로 만든 토문이든 이 문서대로 주고받으면 참여할 수 있다. 서버와 SDK는 별도 Go 모듈로 빌드하며 서로의 코드를 가져오지 않는다.
+계약은 WebSocket이나 HTTPS와 JSON만 전제로 한다. 어떤 언어로 만든 토문이든 이 문서대로 주고받으면 참여할 수 있다. 서버와 SDK는 별도 Go 모듈로 빌드하며 서로의 코드를 가져오지 않는다.
 
 ## 중개 서버 실행
 
 [용골 CLI](https://github.com/park-jun-woo/yongol)의 설치 안내에 따라 `yongl`과 로컬 Tangine 의존성을 준비한다. 서버를 실행하려면 별도로 PostgreSQL 데이터베이스가 필요하다. SDK만 사용할 때는 서버를 빌드할 필요가 없다.
 
-다음 명령은 저장소 루트에서 실행한다. 생성 대상 `artifacts`는 비워 둔다. 용골이 만드는 `go.mod`에 로컬 모듈 경로가 들어갈 수 있으므로 작업 환경을 옮기면 다시 생성한다. 빌드 확인 환경은 용골 1.0.2와 Go 1.27.5다.
+다음 명령은 저장소 루트에서 실행한다. 생성 대상 `artifacts`는 비워 둔다. 용골이 만드는 `go.mod`에 로컬 모듈 경로가 들어갈 수 있으므로 작업 환경을 옮기면 다시 생성한다. 외부 로그인(OIDC)과 2단계 인증(TOTP)을 생성하는 용골이 필요하다. 1.0.2에는 이 기능이 없다. Go는 1.27.5로 확인했다.
 
 ```sh
 yongl check yongol
@@ -44,7 +62,23 @@ export TONGMUN_CLIENT_CA=/run/tongmun/client-ca.pem
 ./tongmun serve
 ```
 
-서버의 수신 주소는 IP와 포트, `/ws` 경로를 지정한다. 예시의 루프백 주소는 같은 컴퓨터에서만 접근할 수 있다. 원격 접속을 받으려면 수신 IP를 바꾸고 클라이언트가 접속할 DNS 이름이나 IP가 서버 인증서의 SAN에 있는지 확인한다. 원격은 TLS 1.3 상호 인증을 사용한다. 서버는 전용 CA의 클라이언트 인증 체인과 승인한 URI SAN을 검사한다. WSS에서는 Bearer를 보내면 거부한다. 클라이언트도 서버 인증서의 신뢰 체인과 접속 대상 이름을 검증해야 한다. 실패해도 평문으로 재시도하지 않는다. 같은 PC에서만 명시적으로 TONGMUN_URL=ws://127.0.0.1:8080/ws를 지정할 수 있다. 이 경우 인증서 없이 Bearer 토큰으로만 인증하므로 별도 시험용 DB를 권장한다.
+서버의 수신 주소는 IP와 포트, `/ws` 경로를 지정한다. 예시의 루프백 주소는 같은 컴퓨터에서만 접근할 수 있다. 원격 접속을 받으려면 수신 IP를 바꾸고 클라이언트가 접속할 DNS 이름이나 IP가 서버 인증서의 SAN에 있는지 확인한다. 원격은 TLS 1.3 상호 인증을 사용한다. 서버는 전용 CA의 클라이언트 인증 체인과 승인한 URI SAN을 검사한다. WSS에서는 Bearer를 보내면 거부한다. 클라이언트도 서버 인증서의 신뢰 체인과 접속 대상 이름을 검증해야 한다. 실패해도 평문으로 재시도하지 않는다.
+
+`wss`로 띄우면 https 문도 8444에 함께 연다. 서버 인증서는 같은 것을 쓰고 클라이언트 인증서는 요구하지 않는다. **https 문은 `TONGMUN_URL`에 루프백 주소를 적어도 모든 주소에서 듣는다.** 막으려면 방화벽이나 NetworkPolicy를 쓴다.
+
+https 문의 로그인 설정은 다음 여섯이다. **모두 넣거나 모두 비운다.** 모두 비우면 로그인만 닫힌다(503). wss와 이미 발급한 키는 그대로 쓸 수 있다. 일부만 넣으면 서버가 시작하지 않는다. 허용 전자우편만 비면 시작은 하지만 로그인은 닫힌다.
+
+| 환경변수 | 값 |
+|---|---|
+| `TONGMUN_JWT_SECRET` | 로그인 화면의 토큰에 서명하는 비밀. 32자 이상 |
+| `TONGMUN_MFA_KEY` | 2단계 인증의 비밀을 암호화하는 키. 32바이트를 16진수 64자로 적는다. 잃거나 바꾸면 등록한 인증 앱을 쓸 수 없다 |
+| `TONGMUN_OIDC_CLIENT_ID`, `TONGMUN_OIDC_CLIENT_SECRET` | 구글에서 만든 OAuth 클라이언트 |
+| `TONGMUN_OIDC_REDIRECT_URL` | `https://이름[:포트]/v1/login`. 구글에 등록한 리디렉션 주소와 같아야 한다. 사람이 여는 주소도 여기서 만든다. 예: `https://tongmun.example.org:8444/v1/login` |
+| `TONGMUN_OIDC_ALLOWED_EMAILS` | 키를 허락할 수 있는 구글 계정. 쉼표로 나눈다 |
+
+서버는 로그인할 때 구글에 접속하므로 바깥으로 나가는 길과 시스템의 루트 인증서가 필요하다.
+
+같은 PC에서만 명시적으로 TONGMUN_URL=ws://127.0.0.1:8080/ws를 지정할 수 있다. 이 경우 인증서 없이 Bearer 토큰으로만 인증하므로 별도 시험용 DB를 권장한다. 이때 https 문은 열지 않는다.
 
 ### Kubernetes에 올리기
 
@@ -54,7 +88,7 @@ export TONGMUN_CLIENT_CA=/run/tongmun/client-ca.pem
 |---|---|
 | `Dockerfile` | 서버 이미지. 미리 빌드한 정적 실행 파일을 담고 루트가 아닌 사용자(65532)로 돈다 |
 | `k8s/postgres/` | 토문들이 함께 쓰는 PostgreSQL. 올리는 법과 토문별 데이터베이스·계정 만드는 법은 [k8s/postgres/README.md](k8s/postgres/README.md) |
-| `k8s/tongmun/` | 통문 서버. 네임스페이스 `tongmun`, Deployment, Service(NodePort 30843) |
+| `k8s/tongmun/` | 통문 서버. 네임스페이스 `tongmun`, Deployment, Service(NodePort: wss 30843, https 30845) |
 | `k8s/registry/` | 개발용 클러스터 안 이미지 저장소(`localhost:30500`). 바깥 저장소를 쓰면 필요 없다 |
 
 1. 이미지를 만들어 클러스터가 받을 수 있는 저장소에 올린다. 다른 저장소를 쓰면 `k8s/tongmun/kustomization.yaml`의 `images`를 고친다.
@@ -74,20 +108,26 @@ docker push localhost:30500/tongmun:0.1.1
 kubectl -n tongmun create secret generic tongmun-tls --from-file=tls.crt=server.crt --from-file=tls.key=server.key --from-file=client-ca.crt=client-ca.crt
 ```
 
-4. 서버를 올린다. 첫 실행 때 `tongmun` 스키마를 만든다.
+4. https 문의 로그인을 쓰려면 위 여섯 환경변수를 Secret `tongmun-login`에 넣는다. 열쇠 이름은 환경변수 이름과 같다. 값은 명령행에 적지 않고 접근을 제한한 파일(`이름=값` 줄)로 넘긴다. `TONGMUN_OIDC_REDIRECT_URL`은 밖에서 여는 주소이므로 NodePort로 열면 `https://<이름>:30845/v1/login`이다. 이 Secret이 없으면 로그인만 닫힌 채 뜬다. 나중에 만들었으면 `kubectl -n tongmun rollout restart deployment/tongmun`을 한다.
+
+```sh
+kubectl -n tongmun create secret generic tongmun-login --from-env-file=login.env
+```
+
+5. 서버를 올린다. 첫 실행 때 `tongmun` 스키마를 만든다.
 
 ```sh
 kubectl apply -k k8s/tongmun
 kubectl -n tongmun rollout status deployment/tongmun
 ```
 
-5. 토문을 승인한다. 아래 [승인과 철회](#승인과-철회)의 SQL을 관리자로 실행한다.
+6. 토문을 승인한다. 아래 [승인과 철회](#승인과-철회)의 SQL을 관리자로 실행한다.
 
 ```sh
 kubectl -n postgres exec -it postgres-0 -- psql -U postgres -d tongmun
 ```
 
-파드 안에서는 루프백이 아니므로 평문 `ws`를 쓸 수 없고 `wss` 상호 TLS만 쓴다. 클러스터 안의 토문은 `wss://tongmun.tongmun.svc:8443/ws`로, 밖의 토문은 `wss://<노드 주소>:30843/ws`로 접속한다. 생사 확인은 포트가 열렸는지만 본다(TCP). 서버에 상태 확인용 접점이 없기 때문이다.
+파드 안에서는 루프백이 아니므로 평문 `ws`를 쓸 수 없고 `wss` 상호 TLS만 쓴다. 클러스터 안의 토문은 `wss://tongmun.tongmun.svc:8443/ws`로, 밖의 토문은 `wss://<노드 주소>:30843/ws`로 접속한다. https 문은 안에서 `https://tongmun.tongmun.svc:8444`, 밖에서 `https://<이름>:30845`다. 생사 확인은 포트가 열렸는지만 본다(TCP). 서버에 상태 확인용 접점이 없기 때문이다.
 
 ### 승인과 철회
 
@@ -95,7 +135,7 @@ WSS에서는 외부 PKI가 발급한 clientAuth 인증서에 인스턴스 고유
 
 로컬 WS에서는 인스턴스마다 암호학적 난수 32바이트 이상을 16진수로 표기한 토큰을 권장한다. CA 서명 키와 클라이언트 개인키를 서버에 전달하지 않는다. 토큰 원문과 개인키는 단말의 접근 제한 파일로 관리하고 로그·명령행·저장소에 남기지 않는다. 인증서 지문은 leaf DER의 SHA-256, 토큰 해시는 줄바꿈을 제외한 Bearer 값의 SHA-256이며 모두 소문자 16진수다.
 
-관리자가 별도 DB 권한으로 다음 형식의 매개변수 쿼리를 실행한다. 주제 배열은 정확히 일치하는 문자열만 허용한다. 초기 생성은 관리자 역할로 수행한 뒤 서버를 중지한다. 일반 실행은 별도 역할에 스키마 USAGE, 승인 목록 SELECT, 나머지 세 테이블 SELECT·INSERT·UPDATE, 등록 테이블 DELETE, 시퀀스 USAGE만 부여한다. 승인 행 하나에 토큰과 인증서 신원을 동시에 등록할 수 없다.
+관리자가 별도 DB 권한으로 다음 형식의 매개변수 쿼리를 실행한다. 주제 배열은 정확히 일치하는 문자열만 허용한다. 초기 생성은 관리자 역할로 수행한 뒤 서버를 중지한다. 일반 실행은 별도 역할에 아래 권한만 준다. 승인 행 하나에 토큰과 인증서 신원을 동시에 등록할 수 없다.
 
 ```sql
 INSERT INTO tongmun.approvals(instance,cert_uri,expires_at,publish,subscribe)
@@ -104,7 +144,46 @@ VALUES ($1,$2,$3,$4::text[],$5::text[]);
 UPDATE tongmun.approvals SET revoked_at=clock_timestamp() WHERE instance=$1;
 ```
 
+| 대상 | 일반 실행 역할의 권한 |
+|---|---|
+| 스키마 `tongmun` / 시퀀스 | USAGE |
+| `approvals` | SELECT. 로그인으로 키를 발급하려면 INSERT를 더한다 |
+| `registrations` | SELECT, INSERT, UPDATE, DELETE |
+| `messages`, `deliveries` | SELECT, INSERT, UPDATE |
+| `users`, `user_mfa` (로그인) | SELECT, INSERT, UPDATE |
+| `mfa_backup_codes`, `key_requests` (로그인) | SELECT, INSERT, UPDATE, DELETE |
+
+**주제가 늘어난 새 판은 승인을 먼저 고치고 올린다.** 등록하는 주제 가운데 하나라도 승인에 없으면 등록이 통째로 거절되어 그 토문은 아무것도 주고받지 못한다. 요청 주제와 답 주제는 짝으로 승인한다. 요청을 받는 토문에는 요청 주제의 구독과 답 주제의 발행을, 묻는 쪽에는 그 반대를 넣는다.
+
 재승인은 관리자가 철회 시각도 명시적으로 NULL로 바꾼다. 승인 신원 불일치, 승인 만료·철회 시 연결이 끊긴다. 주제 변경을 포함해 승인 행을 수정하면 기존 연결을 종료한다. 유휴 연결도 0.5초마다 재확인한다. 서버 인증서와 CA 교체 때는 서버를 재시작한다.
+
+#### https 키 바꾸기와 끊기
+
+키는 [로그인 절차](#로그인-절차)로만 발급하고, 끊을 때는 관리자가 SQL을 쓴다. 키도 승인 목록의 한 행이고 `instance`가 키의 이름이다. 끊은 뒤의 요청은 401이다.
+
+```sql
+SELECT instance, publish, subscribe, expires_at, revoked_at FROM tongmun.approvals WHERE instance = $1;
+UPDATE tongmun.approvals SET revoked_at = clock_timestamp() WHERE instance = $1;
+```
+
+- 기다리던 배달 조회도 곧 401로 끝난다.
+- 끊기 전에 접수된 요청은 거두지 않는다. 구독자에게 그대로 배달된다. 업무를 막으려면 받는 토문에서 막는다.
+- 행은 지우지 않는다. 기록의 발행자로 남고, 이름도 계속 쓰인 것으로 친다. 새 키는 다른 이름으로 받는다.
+
+키는 스스로 등록하지 않으므로 주제를 바꿀 때는 승인과 등록을 함께 고친다.
+
+```sql
+BEGIN;
+UPDATE tongmun.approvals SET publish=$2::text[], subscribe=$3::text[] WHERE instance=$1;
+UPDATE tongmun.registrations SET publish=$2::text[], subscribe=$3::text[] WHERE instance=$1;
+COMMIT;
+```
+
+### 0.1.1에서 올리기
+
+1. DB를 백업한다.
+2. 새 판을 처음 띄울 때는 표의 소유자 역할로 띄운다. 로그인의 표 넷과 `approvals`·`messages`의 새 열, 색인을 더한다. 있던 행은 그대로다.
+3. 일반 실행 역할을 따로 쓰면 위 표대로 권한을 더하고 그 역할로 다시 띄운다.
 
 ### 기존 MsgMan에서 이전
 
@@ -187,7 +266,7 @@ cfg.ClientCertificate = &cert
 | `c.Close()` | 등록을 유지한 채 연결만 닫는다. 다시 접속하려면 `Connect`를 새로 호출한다. |
 | `c.Disconnect(ctx)` | 등록 해제를 요청하고 응답 성공 여부와 관계없이 연결을 닫는다. |
 
-수신자는 메시지를 다시 받아도 중복 처리하지 않도록 발행자와 메시지 ID를 함께 기록한다. 연결이 끊어졌을 때의 재시도 간격과 업무 상태 보존은 호출자가 맡는다.
+수신자는 메시지를 다시 받아도 중복 처리하지 않도록 발행자와 메시지 ID를 함께 기록한다. 연결이 끊어졌을 때의 재시도 간격과 업무 상태 보존은 호출자가 맡는다. 이 SDK는 아직 [`reply_to`](#답)를 보내거나 알려 주지 않는다. `reply_to`가 달린 배달은 필드만 빼고 그대로 받는다.
 
 ### 공용 세션
 
@@ -232,7 +311,7 @@ s.Report("success", map[string]int64{"pushed": 3, "skipped": 1})
 {"app": "pushman", "operation": "sync", "outcome": "success", "counts": {"pushed": 3, "skipped": 1}}
 ```
 
-- 상태 응답의 payload에는 요청 메시지의 `id`를 담은 `request_id`가 더 있다. 메시지의 `subject`는 `operation`이다.
+- 상태 응답의 payload에는 요청 메시지의 `id`를 담은 `request_id`가 더 있다. 메시지의 `subject`는 `operation`이다. `reply_to`를 달지 않으므로 `<instance>.status`를 구독한 모두가 받는다.
 - 상태 요청을 받아도 업무를 다시 실행하지 않고 가장 최근 결과만 답한다. 아직 `Report`를 부르지 않았으면 `outcome`은 `"unknown"`, `counts`는 빈 객체다.
 - payload에는 고정 이름과 숫자 집계만 담는다. `app`, `operation`, `counts`의 이름은 영문자·숫자·`.`·`_`·`-` 64자 이하여야 하며, 실행 경로·오류 문장·업무 내용은 실을 수 없다.
 - `warn`이 받는 오류에는 토큰, 인증서, 파일 경로, 주소, 인스턴스 이름이 없다.
@@ -276,18 +355,18 @@ Authorization: Bearer <인스턴스별 고유 토큰>
 
 ### 메시지 형식
 
-WebSocket 텍스트 메시지 하나에 UTF-8 JSON 객체 하나를 담는다. 메시지는 최대 1 MiB(1,048,576바이트)다. 모든 객체에는 문자열 `type`과 숫자 `version`이 있고, `version`은 `1`이다.
+WebSocket 텍스트 메시지 하나에 UTF-8 JSON 객체 하나를 담는다. 메시지는 최대 1 MiB(1,048,576바이트)다. 발행은 구독자에게 갈 `delivery`로 바꾼 크기도 1 MiB 안이어야 한다. `delivery`는 HTML 문자(`<`, `>`, `&`)를 이스케이프하지 않은 JSON으로 잰다. 모든 객체에는 문자열 `type`과 숫자 `version`이 있고, `version`은 `1`이다.
 
 | 보내는 쪽 | `type` | 그 밖의 필드 | 성공 응답 |
 |---|---|---|---|
 | 토문 | `register` | `instance`, `publish`, `subscribe` | `registered` |
 | 토문 | `unregister` | `instance` | `unregistered` |
-| 토문 | `publish` | `id`, `publisher`, `topic`, `occurred_at`, `subject`, `payload` | `accepted` |
+| 토문 | `publish` | `id`, `publisher`, `topic`, `occurred_at`, `subject`, `payload`, 답이면 `reply_to` | `accepted` |
 | 토문 | `ack` | `publisher`, `id` | `acked` |
 | 서버 | `registered` | `instance` | |
 | 서버 | `unregistered` | `instance` | |
 | 서버 | `accepted` | `instance`, `publisher`, `id` | |
-| 서버 | `delivery` | `publisher`, `id`, `topic`, `occurred_at`, `subject`, `payload` | 토문이 `ack`를 보낸다 |
+| 서버 | `delivery` | `publisher`, `id`, `topic`, `occurred_at`, `subject`, `payload`, 답이면 `reply_to` | 토문이 `ack`를 보낸다 |
 | 서버 | `acked` | `publisher`, `id` | |
 | 서버 | `error` | `code` | |
 
@@ -301,6 +380,7 @@ WebSocket 텍스트 메시지 하나에 UTF-8 JSON 객체 하나를 담는다. �
 | `occurred_at` | 사건이 일어난 시각. 시간대를 포함하는 RFC 3339 문자열 |
 | `subject` | 사건의 대상 |
 | `payload` | 주제에 따른 업무 자료를 담은 JSON 객체 |
+| `reply_to` | 이 메시지가 답하는 메시지. `{"publisher": "...", "id": "..."}`. 답이 아니면 필드를 넣지 않는다 |
 | `code` | 거절 사유를 나타내는 문자열 |
 
 ### 등록과 해제
@@ -376,13 +456,54 @@ WebSocket 텍스트 메시지 하나에 UTF-8 JSON 객체 하나를 담는다. �
 - 같은 메시지가 다시 올 수 있다. `publisher`와 `id`가 같으면 업무를 반복하지 않고 `ack`만 다시 보낸다.
 - `ack`는 받았다는 확인이다. 요청을 수행할지는 받은 토문이 자신의 정책으로 판단하고, 업무 결과는 새 메시지로 발행한다.
 
+### 답
+
+요청 하나에 대한 답은 새 메시지로 발행하고, `reply_to`에 요청의 `publisher`와 `id`를 적는다.
+
+```json
+{
+  "type": "publish",
+  "version": 1,
+  "id": "status-req-88",
+  "publisher": "pushman-office",
+  "topic": "pushman-office.status",
+  "occurred_at": "2026-12-24T09:12:03+09:00",
+  "subject": "sync",
+  "payload": {"app": "pushman", "operation": "sync", "outcome": "success", "counts": {"pushed": 3}, "request_id": "req-88"},
+  "reply_to": {"publisher": "taskman-main", "id": "req-88"}
+}
+```
+
+- **답은 요청한 쪽에만 간다.** 같은 주제를 구독한 다른 토문과 키에는 전달 기록도 만들지 않는다.
+- 답은 그 요청을 통문에서 배달받은 인스턴스만 낼 수 있다. 답 주제를 발행할 권한과 등록도 있어야 한다. 요청이 없거나 배달받은 적이 없으면 `답할 요청 없음`으로 거절하고 저장하지 않는다. 둘 중 어느 쪽인지는 알려 주지 않는다.
+- 요청한 쪽은 답 주제를 받을 권한과 구독이 **답이 접수될 때** 있어야 한다. 없으면 답은 `accepted`로 저장되지만 아무에게도 가지 않고, 나중에 구독해도 오지 않는다. 요청하기 전에 답 주제를 등록한다.
+- `reply_to`도 발행 내용이다. 같은 `id`로 `reply_to`만 바꿔 다시 보내면 거절된다.
+- 답의 `id`는 요청의 `publisher`와 `id`에서 정해지는 값으로 만든다. `occurred_at`과 payload까지 정해 저장한 뒤 발행하고, 다시 보낼 때는 저장한 것을 그대로 보낸다. 다시 계산해 내용이 달라지면 거절된다.
+- 답이 아니면 필드를 넣지 않는다. `null`은 거절된다. `reply_to`를 모르는 0.1.1까지의 서버는 이 필드가 든 발행을 거절한다.
+
 ### 거절
 
 ```json
 {"type": "error", "version": 1, "code": "<거절 사유>"}
 ```
 
-`error`에는 어떤 요청을 거절했는지 적는 필드가 없다. 아래 순서 규칙에 따라 응답을 기다리던 요청의 결과로 본다.
+`error`에는 어떤 요청을 거절했는지 적는 필드가 없다. 아래 순서 규칙에 따라 응답을 기다리던 요청의 결과로 본다. 거절해도 연결은 유지한다. 같은 판정의 https `code`를 함께 적는다. 새 `code`가 늘 수 있으므로 모르는 값은 거절로만 다룬다.
+
+| wss `code` | https `code` | 상태 | 뜻 |
+|---|---|---|---|
+| `요청 형식 오류` | `bad_request` | 400 | 형식이 맞지 않는다. wss에서는 모르는 버전과 종류, 바이너리, 배달로 바꾼 크기가 1 MiB를 넘는 발행도 여기 든다 |
+| `인증 안 됨` | `unauthorized` | 401 | 승인이나 키가 없거나, 끊겼거나, 만료됐다 |
+| `본인 아님` | | | 자기 이름이 아닌 이름으로 등록·해제·발행했다 |
+| `발행 주제 권한 없음` | | | 허락되지 않은 발행 주제를 등록했다. 등록 전체가 거절된다 |
+| `구독 주제 권한 없음` | | | 허락되지 않은 구독 주제를 등록했다. 등록 전체가 거절된다 |
+| `등록 전 요청` | `not_registered` | 403 | 등록하지 않았다 |
+| `등록 안 된 발행 주제` | `topic_not_registered` | 403 | 등록하지 않은 주제로 발행했다. 키에 허락되지 않은 주제도 보통 이것이다 |
+| `허용 안 된 발행 주제` | `topic_not_allowed` | 403 | 등록한 뒤 허락이 없어진 주제로 발행했다 |
+| `답할 요청 없음` | `reply_not_allowed` | 403 | 배달받은 요청이 아니어서 답할 수 없다 |
+| `발행 내용 충돌` | `message_conflict` | 409 | 같은 발행자와 `id`로 다른 내용을 이미 발행했다 |
+| `확인할 배달 없음` | `delivery_not_found` | 404 | 이 이름이 받은 적 없는 배달이다 |
+
+지금의 Go SDK는 한글 `code`를 오류에 `(숨김)`으로 적는다.
 
 ### 순서
 
@@ -411,10 +532,133 @@ WebSocket 텍스트 메시지 하나에 UTF-8 JSON 객체 하나를 담는다. �
 
 | 항목 | 정할 것 |
 |---|---|
-| 거절 | `code` 값의 목록, 거절한 뒤 연결을 유지할지 |
 | 인증 실패 | WebSocket을 열기 전에 거절할 때의 HTTP 상태 코드 |
 | 재접속 | 토문이 스스로 다시 접속할지, 접속 간격과 응답 제한 시간 |
 | 설정 | 각 토문의 연결 명령과 설정 방식. Go 공용 세션은 위 환경변수를 사용한다. |
+
+## https 문
+
+붙어 있지 않고 한 번 묻고 끊는 참가자의 문이다. 이 절이 규격의 원본이다.
+
+### 주소와 본문
+
+- 주소는 `https://이름[:포트]`다. 평문 http는 없다. 규격의 경로는 모두 `/v1/`로 시작한다.
+- 본문은 UTF-8 JSON 객체 하나다. 요청 본문은 1 MiB(1,048,576바이트)까지고, 넘으면 413이다. 발행은 [wss의 `delivery`로 바꾼 크기](#메시지-형식)가 1 MiB를 넘어도 413이다. 키의 이름과 `type`, `version`이 더해지므로 본문은 1 MiB보다 조금 작아야 한다. 큰 내용(파일)을 싣는 길은 없다.
+- 응답을 다른 주소로 옮기지 않는다(3xx 없음). 클라이언트는 옮겨 가라는 응답을 따라가지 않는다.
+
+| 요청 | 키 | 하는 일 | 성공(200)의 본문 |
+|---|---|---|---|
+| `POST /v1/login/requests` | 없이 | 키 발급을 청한다 | `request_id`, `user_code`, `verification_url`, `expires_at`, `interval` |
+| `POST /v1/login/poll` | 없이 | 청이 허락됐는지 묻는다 | `status`, `name` |
+| `GET /v1/whoami` | 필요 | 키의 이름과 허락된 주제를 묻는다 | `name`, `publish`, `subscribe`, 시한이 있으면 `expires_at` |
+| `POST /v1/messages` | 필요 | 메시지 하나를 발행한다 | `status`(`accepted`), `publisher`, `id` |
+| `GET /v1/deliveries` | 필요 | 확인하지 않은 배달을 받아 간다 | `deliveries` 배열 |
+| `POST /v1/deliveries/ack` | 필요 | 배달 하나의 수신을 확인한다 | `status`(`acked`), `publisher`, `id` |
+
+이름과 식별자(`name`, `publisher`, `id`, `topic`, `subject`)는 앞뒤 공백, 줄바꿈, NUL이 없는 1~256바이트 문자열이다.
+
+### 키
+
+- 꼴: `tmk1_` + 난수 32바이트의 base64url(채움 문자 없이 43자). 모두 48자다. 접두어 `tmk1_`는 비밀 감지기가 알아보라고 고정했다.
+- 키는 쓰는 쪽마다 하나씩 따로 받는다. 키마다 이름, 발행할 수 있는 주제, 받을 수 있는 주제가 있다.
+- 키의 이름이 발행자다. 통문 기록에서 키마다 갈려 보인다.
+- 통문은 키 문자열 전체(`tmk1_` 포함)의 SHA-256(소문자 16진수)만 갖는다. 키 원문은 발급 때도 통문에 가지 않는다.
+- 끊은 키와 만료된 키는 401이다. 로그인으로 받은 키에는 시한이 없다.
+- 이 키로는 wss 문에 연결할 수 없다.
+
+```http
+Authorization: Bearer tmk1_…
+```
+
+### 로그인 절차
+
+키를 받는 절차다. 프론티어가 명령을 띄워도 키를 볼 일이 없다.
+
+| 단계 | 누가 | 하는 일 |
+|---|---|---|
+| 1 | 명령(`tongctl login`) | 키를 만든다. 키의 해시, 이름, 청하는 주제를 `POST /v1/login/requests`로 보낸다. |
+| 2 | 통문 | 청을 저장하고 `request_id`, 확인 코드 `user_code`, 사람이 열 주소 `verification_url`, 끝나는 시각 `expires_at`을 돌려준다. |
+| 3 | 명령 | 주소와 확인 코드를 화면에 낸다. `POST /v1/login/poll`로 `interval`초마다 묻는다. |
+| 4 | 사람 | 브라우저로 주소를 연다. 구글 로그인과 2단계 인증(TOTP)을 한다. 화면의 확인 코드, 키 이름, 주제를 보고 허락하거나 거절한다. |
+| 5 | 통문 | 허락이면 그 해시를 그 이름의 키로 등록한다. 그 뒤의 `poll`에 `approved`로 답한다. |
+| 6 | 명령 | `approved`를 받으면 키를 키 파일에 쓴다. `denied`, `expired`면 키를 버린다. |
+
+```json
+{"name": "desk-a", "publish": ["pushman-office.status.requested"], "subscribe": ["pushman-office.status"], "key_hash": "<키의 SHA-256, 소문자 16진수 64자>"}
+```
+
+```json
+{"request_id": "<청한 명령만 아는 값>", "user_code": "<확인 코드>", "verification_url": "https://…", "expires_at": "2026-12-25T09:10:00Z", "interval": 3}
+```
+
+- `publish`와 `subscribe`는 겹치지 않는 주제의 배열이다. 없으면 빈 배열을 보낸다.
+- 청은 10분 뒤에 끝난다. `poll`의 본문은 `{"request_id": "..."}`다. `request_id`는 청한 명령만 알아야 하므로 주소에 싣지 않는다. `status`는 `pending`, `approved`, `denied`, `expired` 가운데 하나다.
+- 사람이 허락하기 전에는 아무 권한도 생기지 않는다. 화면의 확인 코드가 명령이 보여 준 것과 다르면 거절한다.
+- 이름은 처음 쓰는 것이어야 한다. 이미 쓰인 이름이면 주인이 같아도 허락되지 않고, 화면에 알린 뒤 청은 `denied`로 끝난다.
+- 화면 없는 터미널에서도 된다. 사람은 아무 기기의 브라우저로 주소를 열면 된다.
+- `verification_url`은 이 문과 같은 주소(스킴, 호스트, 포트)다. 클라이언트는 다르면 화면에 내지 않고 끝낸다.
+
+### 발행
+
+```json
+{
+  "id": "req-1",
+  "topic": "pushman-office.status.requested",
+  "occurred_at": "2026-12-25T09:12:00+09:00",
+  "subject": "sync",
+  "payload": {}
+}
+```
+
+```json
+{"status": "accepted", "publisher": "desk-a", "id": "req-1"}
+```
+
+- 필드는 wss의 `publish`와 같고 `type`, `version`, `publisher`가 없다. 답이면 [`reply_to`](#답)를 더한다.
+- 같은 `id`로 같은 내용(`topic`, `occurred_at`, `subject`, `payload`, `reply_to`)을 다시 보내면 `accepted`로 답하고 더 만들지 않는다. 다른 내용이면 409다. 응답을 받지 못했으면 같은 내용 그대로 다시 보낸다.
+
+### 받아 가기와 수신 확인
+
+`GET /v1/deliveries`는 이 키 앞으로 쌓인, 아직 확인하지 않은 배달을 오래된 것부터 준다. 배달의 필드는 wss의 `delivery`와 같고 `type`과 `version`이 없다.
+
+| 질의 | 값 | 뜻 |
+|---|---|---|
+| `limit` | 1~100, 기본 1 | 한 번에 받을 수 |
+| `wait` | 0~30, 기본 0 | 쌓인 것이 없을 때 기다릴 초. 지나면 빈 배열로 답한다. 더 기다리려면 다시 묻는다 |
+| `reply_to_id` | 1~256바이트 | 이 키가 발행한 그 메시지를 `reply_to`로 가리키는 배달만 받는다 |
+
+```json
+{"publisher": "pushman-office", "id": "<받은 배달의 id>"}
+```
+
+```json
+{"status": "acked", "publisher": "pushman-office", "id": "<받은 배달의 id>"}
+```
+
+- 키는 발급될 때부터 받을 주제를 구독한 것으로 친다. 붙어 있지 않은 동안의 메시지도 쌓인다. 받을 주제에 없는 답은 쌓이지 않고 나중에도 받을 수 없으므로, 키를 청할 때 답 주제를 `subscribe`에 넣는다.
+- 답은 요청을 발행한 키에만 온다. 그 요청의 답만 보려면 `reply_to_id`에 요청의 `id`를 준다. `reply_to`를 달지 않은 응답(지금의 Go SDK가 내는 상태 응답)은 여기에 걸리지 않는다.
+- 응답 하나의 배달은 모두 합쳐 2 MiB 안에서 끊는다. 쌓인 것이 있으면 적어도 한 건은 준다. `limit`보다 적게 와도 더 있을 수 있다.
+- 받은 배달은 처리했거나 저장한 뒤 `POST /v1/deliveries/ack`로 확인한다. 확인 전에 다시 물으면 같은 배달이 다시 나온다. `publisher`와 `id`로 중복을 가린다.
+- 이미 확인한 배달을 다시 확인해도 `acked`다. 이 키가 받은 적 없는 배달은 404다.
+
+### https의 거절
+
+본문은 `{"code": "...", "error": "..."}`다. `code`는 기계가 읽는 사유(공백 없는 64자 이하), `error`는 사람이 읽는 설명이다. 키나 비밀 값을 담지 않는다. 메시지 작업의 `code`는 위 [거절](#거절) 표에 있고, 아래는 그 밖의 것까지 상태별로 묶은 것이다.
+
+| 상태 | 뜻 | `code` |
+|---|---|---|
+| 400 | 요청의 형식이 맞지 않는다. | `bad_request`, 없음 |
+| 401 | 키가 없거나, 끊겼거나, 만료됐다. | `unauthorized` |
+| 403 | 이 키에 허락되지 않은 주제나 답이다. | `not_registered`, `topic_not_registered`, `topic_not_allowed`, `reply_not_allowed` |
+| 404 | 그런 청이나 배달이 없다. | `not_found`, `delivery_not_found` |
+| 409 | 같은 식별자로 다른 내용을 이미 발행했다. | `message_conflict` |
+| 413 | 본문이나 배달로 바꾼 크기가 1 MiB를 넘는다. | `payload_too_large`, 없음 |
+| 429 | 요청이 너무 잦다. | `rate_limit_exceeded` |
+| 503 | 로그인이 설정되지 않았거나 저장소에 닿지 못했다. | `service_unavailable`, `unavailable` |
+
+- 형식 검사에 걸린 400과 본문이 1 MiB를 넘은 413에는 `code`가 없을 수 있다. 상태로 가린다.
+- 형식 검사는 키 확인보다 먼저 한다. 키가 틀려도 형식이 어긋나면 400이다.
+- 발행이 503이면 접수됐는지 알 수 없다. 같은 `id`와 내용으로 다시 보낸다.
 
 ## `tongmun check` · 보류
 
@@ -435,9 +679,13 @@ WebSocket 텍스트 메시지 하나에 UTF-8 JSON 객체 하나를 담는다. �
 | `yongol/manifest.yaml` | 프로젝트 이름, 버전, 생성 대상 |
 | `yongol/cli/features.yaml` | 기능과 작업 목록 |
 | `yongol/cli/api/opencli.yaml` | `tongmun serve`와 `tongmun check`의 명령 명세와 도움말 |
+| `yongol/cli/api/openapi.yaml` | https 문의 명세 |
+| `yongol/cli/api/asyncapi.yaml` | wss 문의 명세 |
+| `yongol/cli/services/login/`, `yongol/cli/custom/pkg/login/` | 로그인 업무와 화면 |
+| `yongol/dbs/main/` | 표와 질의 |
 | `yongol/cli/services/message/Serve.md` | 중개 서버 실행 업무 |
 | `yongol/cli/services/policy/` | 접속·등록·발행·전달 정책 |
-| `yongol/cli/custom/pkg/broker/` | WebSocket과 PostgreSQL 입출력, 서버 시험 |
+| `yongol/cli/custom/pkg/broker/` | 두 문의 메시지 처리와 PostgreSQL 입출력, 서버 시험 |
 | `go/pkg/tongmun/` | 독립 Go SDK와 합성 서버 시험. 모듈 루트는 `go/`다. `session.go`는 공용 세션, `lock_*.go`는 운영체제별 파일 잠금 |
 | `yongol/cli/services/app/Check.md` | `tongmun check`의 업무 명세(Tangdown) |
 

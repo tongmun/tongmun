@@ -16,14 +16,37 @@ Go SDK 및 중개 서버
 중개 서버
 - pgx/v5 — MIT
   https://github.com/jackc/pgx
-- Tangine, Tangstd, Tangweb — MIT
+- Tangine, Tangstd, Tangweb, Tangauth, Tangcore, Tanginfra — MIT
   https://github.com/tangine/tangine
   https://github.com/tangine/tangstd
   https://github.com/tangine/tangweb
+  https://github.com/tangine/tangauth
+  https://github.com/tangine/tangcore
+  https://github.com/tangine/tanginfra
+- Gin — MIT
+  https://github.com/gin-gonic/gin
+- kin-openapi — MIT
+  https://github.com/getkin/kin-openapi
+- oapi-codegen runtime — Apache-2.0
+  https://github.com/oapi-codegen/runtime
+- limiter — MIT
+  https://github.com/ulule/limiter
+- golang-jwt — MIT
+  https://github.com/golang-jwt/jwt
+- go-oidc — Apache-2.0
+  https://github.com/coreos/go-oidc
+- golang.org/x/oauth2 — BSD-3-Clause
+  https://cs.opensource.google/go/x/oauth2
+- otp — Apache-2.0
+  https://github.com/pquerna/otp
 - Cobra — Apache-2.0
   https://github.com/spf13/cobra
 - pflag — BSD-3-Clause
   https://github.com/spf13/pflag
+
+서버 이미지(Dockerfile)
+- Mozilla 루트 인증서 목록(Alpine ca-certificates) — MPL-2.0
+  https://gitlab.alpinelinux.org/alpine/ca-certificates
 
 용골로 생성한 백엔드와 실행 파일은 이 저장소에 포함되지 않는다.
 바이너리를 재배포할 때는 go version -m으로 실제 포함된 모듈과 버전을
