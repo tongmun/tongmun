@@ -247,7 +247,7 @@ func Receive(c tm.Context, b tm.Backing) error {
 		return errors.New("메시지를 처리하지 못했습니다")
 	}
 	if res.Type == "error" {
-		return service.New(403, res.Code, "요청을 거절했습니다")
+		return service.New(403, res.Code, res.Code) // 설명은 서버의 기록에만 남는다
 	}
 	return set(c, b, map[string]any{"instance": res.Instance, "publisher": res.Publisher, "id": res.ID})
 }
