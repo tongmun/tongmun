@@ -284,14 +284,16 @@ func (s *Session) flush(ctx context.Context, c *Client, instance string) bool {
 		s.alert(errReportEncode)
 		return true
 	}
-	err = s.publish(ctx, c, instance+".result", payload)
+	err = s.publish(ctx, c, instance+".result", payload, nil)
 	s.mu.Lock()
 	s.sending = false
 	s.mu.Unlock()
 	return s.usable(ctx, c, err)
 }
 
-// answerStatus는 상태 요청에 최신 결과만 답한다. 업무를 다시 실행하지 않는다.
+// answerStatus는 상태 요청에 최신 결과만 답한다. 업무를 다시 실행하지 않는다. 답은 요청자에게만
+// 간다. reply_to를 모르는 0.1.1까지의 서버는 답을 거절하는데, 필드를 빼고 다시 보내면 구독자
+// 모두에게 퍼지므로 답하지 않고 알리기만 한다.
 func (s *Session) answerStatus(ctx, receiveCtx context.Context, c *Client, instance string) {
 	for {
 		m, err := c.Receive(receiveCtx)
@@ -304,8 +306,14 @@ func (s *Session) answerStatus(ctx, receiveCtx context.Context, c *Client, insta
 			s.mu.Unlock()
 			if err != nil {
 				s.alert(errReportEncode)
-			} else if !s.usable(ctx, c, s.publish(ctx, c, instance+".status", payload)) {
-				return
+			} else {
+				err := s.publish(ctx, c, instance+".status", payload, &messageRef{Publisher: m.Publisher, ID: m.ID})
+				if err != nil {
+					err = fmt.Errorf("요청자에게 상태를 답하지 못함: %w", err)
+				}
+				if !s.usable(ctx, c, err) {
+					return
+				}
 			}
 		}
 		// 답을 거절당해도 확인한다. 확인하지 않으면 다음 요청이 오지 않는다.
@@ -340,15 +348,15 @@ func (s *Session) encode(requestID string) ([]byte, error) {
 	})
 }
 
-func (s *Session) publish(ctx context.Context, c *Client, topic string, payload []byte) error {
+func (s *Session) publish(ctx context.Context, c *Client, topic string, payload []byte, replyTo *messageRef) error {
 	var id [16]byte
 	if _, err := rand.Read(id[:]); err != nil {
 		return errors.New("메시지 식별자를 만들지 못함")
 	}
-	return c.Publish(ctx, Message{
+	return c.publish(ctx, Message{
 		ID: hex.EncodeToString(id[:]), Topic: topic, Subject: s.operation,
 		OccurredAt: time.Now().UTC(), Payload: payload,
-	})
+	}, replyTo)
 }
 
 // sessionConfig는 주소의 방식에 맞는 인증 파일만 읽는다.

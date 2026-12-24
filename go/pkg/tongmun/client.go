@@ -49,6 +49,13 @@ var (
 	// 오류에 옮겨도 되는 거절 코드의 꼴이다. 문장이 오면 숨긴다.
 	codePattern = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
 
+	// 통문 서버의 거절 코드다. 문장 꼴이지만 고정된 값이라 가리지 않는다.
+	knownCodes = map[string]bool{
+		"요청 형식 오류": true, "인증 안 됨": true, "버전 다름": true, "모르는 종류": true, "본인 아님": true,
+		"발행 주제 권한 없음": true, "구독 주제 권한 없음": true, "등록 전 요청": true, "등록 안 된 발행 주제": true,
+		"허용 안 된 발행 주제": true, "발행 내용 충돌": true, "확인할 배달 없음": true, "답할 요청 없음": true,
+	}
+
 	// RFC 6750의 b64token. 헤더에 넣을 수 없는 글자를 접속 전에 거른다.
 	tokenPattern = regexp.MustCompile(`^[A-Za-z0-9._~+/-]+=*$`)
 )
@@ -110,6 +117,13 @@ type publishFrame struct {
 	OccurredAt time.Time       `json:"occurred_at"`
 	Subject    string          `json:"subject"`
 	Payload    json.RawMessage `json:"payload"`
+	ReplyTo    *messageRef     `json:"reply_to,omitempty"`
+}
+
+// messageRef는 답이 가리키는 요청이다. 통문 서버는 답을 그 요청의 발행자에게만 보낸다.
+type messageRef struct {
+	Publisher string `json:"publisher"`
+	ID        string `json:"id"`
 }
 
 type ackFrame struct {
@@ -217,6 +231,11 @@ func Connect(ctx context.Context, cfg Config) (*Client, error) {
 // Publish는 accepted를 받을 때까지 기다린다. Publisher를 비우면 자기 인스턴스를 쓴다.
 // 전송을 시작한 뒤 ctx가 끝나면 접수 여부를 알 수 없으므로 연결을 닫는다.
 func (c *Client) Publish(ctx context.Context, m Message) error {
+	return c.publish(ctx, m, nil)
+}
+
+// publish는 replyTo가 있으면 그 요청의 발행자만 받는 답으로 발행한다.
+func (c *Client) publish(ctx context.Context, m Message, replyTo *messageRef) error {
 	if m.Publisher == "" {
 		m.Publisher = c.instance
 	}
@@ -234,10 +253,14 @@ func (c *Client) Publish(ctx context.Context, m Message) error {
 	}
 	data, err := encodeFrame(publishFrame{
 		Type: "publish", Version: protocolVersion, ID: m.ID, Publisher: m.Publisher, Topic: m.Topic,
-		OccurredAt: m.OccurredAt, Subject: m.Subject, Payload: m.Payload,
+		OccurredAt: m.OccurredAt, Subject: m.Subject, Payload: m.Payload, ReplyTo: replyTo,
 	})
 	if err != nil {
 		return err
+	}
+	// 서버는 구독자에게 보낼 delivery의 크기로 잰다. type의 글자 수만 다르다.
+	if len(data)+len("delivery")-len("publish") > maxMessageBytes {
+		return errTooBig
 	}
 	return c.request(ctx, data, pendingRequest{
 		reply: "accepted", instance: c.instance, key: messageKey{m.Publisher, m.ID},
@@ -465,6 +488,9 @@ func (c *Client) settle(f inboundFrame) error {
 
 // safeCode는 서버가 돌려준 토큰, 인스턴스, 접속 정보나 문장을 오류에서 가린다.
 func (c *Client) safeCode(code string) string {
+	if knownCodes[code] {
+		return code
+	}
 	if !codePattern.MatchString(code) {
 		return "(숨김)"
 	}

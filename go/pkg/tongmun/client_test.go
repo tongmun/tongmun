@@ -490,10 +490,10 @@ func TestContractViolationsCloseConnection(t *testing.T) {
 }
 
 func TestMessageSizeLimit(t *testing.T) {
-	// 전송: 정확히 1 MiB는 보내고 1바이트를 넘으면 보내지 않는다.
+	// 전송: delivery로 바꾼 크기가 정확히 1 MiB면 보내고 1바이트를 넘으면 보내지 않는다.
 	m := outgoing("e1")
 	m.Payload = json.RawMessage(`{"x":""}`)
-	frame, err := encodeFrame(publishFrame{Type: "publish", Version: 1, ID: m.ID, Publisher: testInstance, Topic: m.Topic,
+	frame, err := encodeFrame(publishFrame{Type: "delivery", Version: 1, ID: m.ID, Publisher: testInstance, Topic: m.Topic,
 		OccurredAt: m.OccurredAt, Subject: m.Subject, Payload: m.Payload})
 	if err != nil {
 		t.Fatal(err)
@@ -529,6 +529,26 @@ func TestMessageSizeLimit(t *testing.T) {
 	}
 	if _, err := c.Receive(ctx); !errors.Is(err, errTooBig) {
 		t.Errorf("1 MiB 초과 수신 = %v", err)
+	}
+}
+
+// 통문 서버가 정한 거절 사유는 그대로 알리고 모르는 문장은 가린다. 거절해도 연결은 살아 있다.
+func TestRejectionCodes(t *testing.T) {
+	codes := map[string]string{"message_conflict": "message_conflict", "처음 보는 문장": "(숨김)"}
+	for code := range knownCodes {
+		codes[code] = code
+	}
+	c := dialScript(t, func(p *peer) {
+		p.register()
+		for f := p.read(); f != nil; f = p.read() {
+			p.send(`{"type":"error","version":1,"code":"` + f["id"].(string) + `"}`)
+		}
+	})
+	for code, want := range codes {
+		var rejected *rejectedError
+		if err := c.Publish(testContext(t), outgoing(code)); !errors.As(err, &rejected) || rejected.Code != want {
+			t.Errorf("%s: err = %v", code, err)
+		}
 	}
 }
 
