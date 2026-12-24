@@ -177,6 +177,7 @@ var Funcs = tm.Registry{
 	"Digest":     {Fn: Digest, Usage: "in: {request-id: string}\nout: {request-hash: string}\n"},
 	"NewUser":    {Fn: NewUser, Usage: "in: {}\nout: {id: string}\n"},
 	"Page":       {Fn: Page, Usage: "in: {}\nout: {content: string, policy: string}\n"},
+	"Admit":      {Fn: Admit, Usage: "in: {email: string}\n"},
 	"Approve":    {Fn: Approve, Usage: "in: {user-code: string, user-id: string, email: string}\nout: {status: string, name: string}\n"},
 	"Deny":       {Fn: Deny, Usage: "in: {user-code: string, user-id: string, email: string}\nout: {status: string, name: string}\n"},
 }

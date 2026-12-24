@@ -6,6 +6,7 @@
 
 ## tangdown:참조
 
+- `로그인` 은 `consumer/pkg/login` 에서 참조한다
 - `mfa` 은 `yongol/mfa` 에서 참조한다
 - `인증` 은 `tangstd/auth` 에서 참조한다
 - `error` 은 `tangstd/errors` 에서 참조한다
@@ -25,8 +26,9 @@
 
 - `ConfirmTotp` 을 한다면
   1. `current-claim` 은 필수다
-  2. {claims: 맥락["current-claim"], code: 맥락["request"]["code"]} 로 `mfa`.`Confirm` 해서 {failed: 맥락["mfa"]["failed"], backup-codes: 맥락["mfa"]["backup-codes"], claims: 맥락["mfa"]["claims"]} 에 쓴다
-  3. `ConfirmTotp 실패` 면 {code: 400, message: "코드가 맞지 않습니다"} 로 `error`.`Response` 한다
-  4. {claims: 맥락["mfa"]["claims"]} 로 `인증`.`IssueToken` 해서 {access-token: 맥락["token"]} 에 쓴다
-  5. {name: "Cache-Control", value: "no-store"} 로 `response`.`Header` 한다
-  6. {backup-codes: 맥락["mfa"]["backup-codes"], access-token: 맥락["token"]} 로 `response`.`JSON` 한다
+  2. {email: 맥락["current-claim"]["email"]} 로 `로그인`.`Admit` 한다
+  3. {claims: 맥락["current-claim"], code: 맥락["request"]["code"]} 로 `mfa`.`Confirm` 해서 {failed: 맥락["mfa"]["failed"], backup-codes: 맥락["mfa"]["backup-codes"], claims: 맥락["mfa"]["claims"]} 에 쓴다
+  4. `ConfirmTotp 실패` 면 {code: 400, message: "코드가 맞지 않습니다"} 로 `error`.`Response` 한다
+  5. {claims: 맥락["mfa"]["claims"]} 로 `인증`.`IssueToken` 해서 {access-token: 맥락["token"]} 에 쓴다
+  6. {name: "Cache-Control", value: "no-store"} 로 `response`.`Header` 한다
+  7. {backup-codes: 맥락["mfa"]["backup-codes"], access-token: 맥락["token"]} 로 `response`.`JSON` 한다

@@ -598,6 +598,35 @@ func TestReplyReachesRequesterOnly(t *testing.T) {
 	refused(bob, "x", "worker", "a1") // 남이 받은 답에는 답하지 못한다
 }
 
+// 요청을 받은 뒤라도 요청 주제의 수신 승인을 잃으면 답하지 못한다. 구독 등록만 바뀐 것은 막지 않는다.
+func TestReplyNeedsLiveHandlerApproval(t *testing.T) {
+	db := store(t)
+	ann := grant(t, db, "ann", []string{"ask"}, []string{"answer"})
+	worker := grant(t, db, "worker", []string{"answer"}, []string{"ask"})
+	want(t, opPublish, ann, message("q", "ask", `{}`, ""), 200, "")
+	pull(t, worker, nil)
+	reply := func(id string) string { return message(id, "answer", `{}`, replyTo("ann", "q")) }
+	want(t, opPublish, worker, reply("1"), 200, "")
+
+	do(t, db, `UPDATE tongmun.registrations SET subscribe = '{}' WHERE instance = 'worker'`)
+	want(t, opPublish, worker, reply("2"), 200, "")
+	expect(t, holders(t, db, "worker", "2"), "ann")
+
+	do(t, db, `UPDATE tongmun.approvals SET subscribe = '{other}' WHERE instance = 'worker'`)
+	want(t, opPublish, worker, reply("3"), 403, "reply_not_allowed")
+	want(t, opPublish, worker, reply("1"), 403, "reply_not_allowed")
+	want(t, opPublish, worker, message("event", "answer", `{}`, ""), 200, "") // 일반 발행은 그대로다
+	do(t, db, `UPDATE tongmun.approvals SET subscribe = '{ask}' WHERE instance = 'worker'`)
+	want(t, opPublish, worker, reply("1"), 200, "")
+	for _, spoil := range []string{`revoked_at = now()`, `revoked_at = NULL, expires_at = now()`} {
+		do(t, db, `UPDATE tongmun.approvals SET `+spoil+` WHERE instance = 'worker'`)
+		want(t, opPublish, worker, reply("3"), 401, "unauthorized")
+	}
+	if one[int](t, db, `SELECT count(*) FROM tongmun.messages WHERE id = '3'`) != 0 {
+		t.Fatal("거절한 답이 저장됐습니다")
+	}
+}
+
 // 요청자가 받을 수 없으면 답은 저장만 되고 전달 기록은 아무에게도 없다.
 func TestReplyToUnreachableRequester(t *testing.T) {
 	db := store(t)

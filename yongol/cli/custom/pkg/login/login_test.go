@@ -66,6 +66,18 @@ func TestOpenNeedsAllowedEmail(t *testing.T) {
 	}
 }
 
+// 로그인한 뒤에 허용 목록에서 빠지면 남은 토큰으로는 아무것도 못 한다.
+func TestAdmitFollowsCurrentList(t *testing.T) {
+	clearSettings(t)
+	for list, want := range map[string]bool{"a@example.com": true, "b@example.com, A@Example.com": true, "b@example.com": false, "": false} {
+		t.Setenv(emailsEnv, list)
+		err := Admit(tm.NewContext(), tm.Backing{tm.InSpec{Name: "email", Value: "a@example.com"}})
+		if (err == nil) != want || err != nil && err != error(errNotAllowed) {
+			t.Errorf("%q: %v", list, err)
+		}
+	}
+}
+
 func TestWellFormed(t *testing.T) {
 	for _, c := range []struct {
 		name string

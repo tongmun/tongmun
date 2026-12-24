@@ -267,6 +267,8 @@ func TestPolicy(t *testing.T) {
 
 		{"새 발행: 처리자의 답", policy.CheckingSaeBalhaeng, set{"publication.reply": true, "publication.handler": true}, true},
 		{"새 발행: 처리자 아닌 답", policy.CheckingSaeBalhaeng, set{"publication.reply": true}, false},
+		{"새 발행: 요청 주제의 권한을 잃은 처리자", policy.CheckingSaeBalhaeng, set{"publication.reply": true, "publication.handler": true, "publication.handler-allowed": false}, false},
+		{"새 발행: 요청 주제의 권한 사실 없음", policy.CheckingSaeBalhaeng, set{"publication.reply": true, "publication.handler": true, "publication.handler-allowed": nil}, false},
 		{"새 발행: 처리자 사실 없음", policy.CheckingSaeBalhaeng, set{"publication.reply": true, "publication.handler": nil}, false},
 		{"새 발행: 답인지 사실 없음", policy.CheckingSaeBalhaeng, set{"publication.reply": nil}, false},
 		{"답할 요청 없음: 일반 발행", policy.CheckingDaphalYocheongEopeum, nil, false},
@@ -319,7 +321,7 @@ func TestPolicy(t *testing.T) {
 				"connection":   {"authenticated": true, "registered": true, "idle": true},
 				"message":      {"text": true, "size": 100, "json": true, "type": "publish", "version": 1, "fields": true, "own": true},
 				"registration": {"publish-allowed": true, "subscribe-allowed": true},
-				"publication":  {"topic-registered": true, "topic-allowed": true, "stored": false, "same": false, "reply": false, "handler": false},
+				"publication":  {"topic-registered": true, "topic-allowed": true, "stored": false, "same": false, "reply": false, "handler": false, "handler-allowed": true},
 				"delivery":     {"registered": true, "subscribed": true, "topic-allowed": true, "unacked": true, "reply": false, "requester": false},
 				"ack":          {"delivered": true, "recorded": false},
 			}

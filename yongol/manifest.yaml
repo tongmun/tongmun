@@ -42,6 +42,17 @@ backend:
   http:
     port: 8444
     body_limit: 1MiB
+    # 키 없이 부르는 작업이 많다. 가장 큰 청(주제 64개씩)도 이 안에 든다.
+    overrides:
+      StartLogin: {body_limit: 64KiB}
+      PollLogin: {body_limit: 64KiB}
+      FinishLogin: {body_limit: 64KiB}
+      StartTotp: {body_limit: 64KiB}
+      ConfirmTotp: {body_limit: 64KiB}
+      VerifyTotp: {body_limit: 64KiB}
+      UseBackupCode: {body_limit: 64KiB}
+      ApproveLogin: {body_limit: 64KiB}
+      DenyLogin: {body_limit: 64KiB}
     # 앞에 둔 프록시가 없다. 바깥에서 온 X-Forwarded-For는 믿지 않는다.
     trusted_proxies: ["127.0.0.1"]
     tls: {cert_env: TONGMUN_TLS_CERT, key_env: TONGMUN_TLS_KEY}

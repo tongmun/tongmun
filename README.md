@@ -66,6 +66,8 @@ export TONGMUN_CLIENT_CA=/run/tongmun/client-ca.pem
 
 `wss`로 띄우면 https 문도 8444에 함께 연다. 서버 인증서는 같은 것을 쓰고 클라이언트 인증서는 요구하지 않는다. **https 문은 `TONGMUN_URL`에 루프백 주소를 적어도 모든 주소에서 듣는다.** 막으려면 방화벽이나 NetworkPolicy를 쓴다.
 
+**8444는 믿는 망에만 연다.** 생성된 서버는 키를 확인하기 전에 본문을 풀어 형식을 검증한다. 키 없이도 1 MiB 요청 여러 개를 동시에 보내면 `k8s/tongmun/`의 메모리 상한 128Mi를 넘어 서버가 죽을 수 있고, 그러면 wss도 함께 끊긴다. 용골이 고쳐질 때까지 인터넷에 바로 열지 않는다.
+
 https 문의 로그인 설정은 다음 여섯이다. **모두 넣거나 모두 비운다.** 모두 비우면 로그인만 닫힌다(503). wss와 이미 발급한 키는 그대로 쓸 수 있다. 일부만 넣으면 서버가 시작하지 않는다. 허용 전자우편만 비면 시작은 하지만 로그인은 닫힌다.
 
 | 환경변수 | 값 |
@@ -169,6 +171,17 @@ UPDATE tongmun.approvals SET revoked_at = clock_timestamp() WHERE instance = $1;
 - 기다리던 배달 조회도 곧 401로 끝난다.
 - 끊기 전에 접수된 요청은 거두지 않는다. 구독자에게 그대로 배달된다. 업무를 막으려면 받는 토문에서 막는다.
 - 행은 지우지 않는다. 기록의 발행자로 남고, 이름도 계속 쓰인 것으로 친다. 새 키는 다른 이름으로 받는다.
+
+허용 전자우편에서 사람을 빼도 그 사람이 이미 허락한 키는 계속 살아 있다. 키의 `owner`가 허락한 사람이므로 찾아서 함께 끊는다.
+
+```sql
+SELECT a.instance, a.publish, a.subscribe, a.revoked_at
+FROM tongmun.approvals a JOIN tongmun.users u ON u.id = a.owner WHERE lower(u.email) = lower($1);
+UPDATE tongmun.approvals a SET revoked_at = clock_timestamp()
+FROM tongmun.users u WHERE u.id = a.owner AND lower(u.email) = lower($1) AND a.revoked_at IS NULL;
+```
+
+`users.email`은 마지막으로 로그인했을 때의 주소다. 허용 목록은 서버를 다시 띄워야 바뀐다.
 
 키는 스스로 등록하지 않으므로 주제를 바꿀 때는 승인과 등록을 함께 고친다.
 
@@ -475,7 +488,7 @@ WebSocket 텍스트 메시지 하나에 UTF-8 JSON 객체 하나를 담는다. �
 ```
 
 - **답은 요청한 쪽에만 간다.** 같은 주제를 구독한 다른 토문과 키에는 전달 기록도 만들지 않는다.
-- 답은 그 요청을 통문에서 배달받은 인스턴스만 낼 수 있다. 답 주제를 발행할 권한과 등록도 있어야 한다. 요청이 없거나 배달받은 적이 없으면 `답할 요청 없음`으로 거절하고 저장하지 않는다. 둘 중 어느 쪽인지는 알려 주지 않는다.
+- 답은 그 요청을 통문에서 배달받은 인스턴스만 낼 수 있다. 답 주제를 발행할 권한과 등록도 있어야 한다. 답할 때 그 요청의 주제를 받을 승인도 살아 있어야 한다. 받은 뒤에 승인에서 주제를 빼면 이미 접수된 답의 재전송까지 거절된다. 구독 등록만 바뀐 것은 막지 않는다. 요청이 없거나, 배달받은 적이 없거나, 승인을 잃었으면 `답할 요청 없음`으로 거절하고 저장하지 않는다. 어느 쪽인지는 알려 주지 않는다.
 - 요청한 쪽은 답 주제를 받을 권한과 구독이 **답이 접수될 때** 있어야 한다. 없으면 답은 `accepted`로 저장되지만 아무에게도 가지 않고, 나중에 구독해도 오지 않는다. 요청하기 전에 답 주제를 등록한다.
 - `reply_to`도 발행 내용이다. 같은 `id`로 `reply_to`만 바꿔 다시 보내면 거절된다.
 - 답의 `id`는 요청의 `publisher`와 `id`에서 정해지는 값으로 만든다. `occurred_at`과 payload까지 정해 저장한 뒤 발행하고, 다시 보낼 때는 저장한 것을 그대로 보낸다. 다시 계산해 내용이 달라지면 거절된다.
@@ -499,7 +512,7 @@ WebSocket 텍스트 메시지 하나에 UTF-8 JSON 객체 하나를 담는다. �
 | `등록 전 요청` | `not_registered` | 403 | 등록하지 않았다 |
 | `등록 안 된 발행 주제` | `topic_not_registered` | 403 | 등록하지 않은 주제로 발행했다. 키에 허락되지 않은 주제도 보통 이것이다 |
 | `허용 안 된 발행 주제` | `topic_not_allowed` | 403 | 등록한 뒤 허락이 없어진 주제로 발행했다 |
-| `답할 요청 없음` | `reply_not_allowed` | 403 | 배달받은 요청이 아니어서 답할 수 없다 |
+| `답할 요청 없음` | `reply_not_allowed` | 403 | 배달받은 요청이 아니거나 그 주제를 받을 승인을 잃어 답할 수 없다 |
 | `발행 내용 충돌` | `message_conflict` | 409 | 같은 발행자와 `id`로 다른 내용을 이미 발행했다 |
 | `확인할 배달 없음` | `delivery_not_found` | 404 | 이 이름이 받은 적 없는 배달이다 |
 
@@ -591,7 +604,7 @@ Authorization: Bearer tmk1_…
 {"request_id": "<청한 명령만 아는 값>", "user_code": "<확인 코드>", "verification_url": "https://…", "expires_at": "2026-12-25T09:10:00Z", "interval": 3}
 ```
 
-- `publish`와 `subscribe`는 겹치지 않는 주제의 배열이다. 없으면 빈 배열을 보낸다.
+- `publish`와 `subscribe`는 겹치지 않는 주제의 배열이고 각각 64개까지다. 없으면 빈 배열을 보낸다. 로그인 작업의 본문은 64 KiB까지다.
 - 청은 10분 뒤에 끝난다. `poll`의 본문은 `{"request_id": "..."}`다. `request_id`는 청한 명령만 알아야 하므로 주소에 싣지 않는다. `status`는 `pending`, `approved`, `denied`, `expired` 가운데 하나다.
 - 사람이 허락하기 전에는 아무 권한도 생기지 않는다. 화면의 확인 코드가 명령이 보여 준 것과 다르면 거절한다.
 - 이름은 처음 쓰는 것이어야 한다. 이미 쓰인 이름이면 주인이 같아도 허락되지 않고, 화면에 알린 뒤 청은 `denied`로 끝난다.
@@ -652,11 +665,11 @@ Authorization: Bearer tmk1_…
 | 403 | 이 키에 허락되지 않은 주제나 답이다. | `not_registered`, `topic_not_registered`, `topic_not_allowed`, `reply_not_allowed` |
 | 404 | 그런 청이나 배달이 없다. | `not_found`, `delivery_not_found` |
 | 409 | 같은 식별자로 다른 내용을 이미 발행했다. | `message_conflict` |
-| 413 | 본문이나 배달로 바꾼 크기가 1 MiB를 넘는다. | `payload_too_large`, 없음 |
+| 413 | 본문이나 배달로 바꾼 크기가 1 MiB(로그인 작업은 본문 64 KiB)를 넘는다. | `payload_too_large`, 없음 |
 | 429 | 요청이 너무 잦다. | `rate_limit_exceeded` |
 | 503 | 로그인이 설정되지 않았거나 저장소에 닿지 못했다. | `service_unavailable`, `unavailable` |
 
-- 형식 검사에 걸린 400과 본문이 1 MiB를 넘은 413에는 `code`가 없을 수 있다. 상태로 가린다.
+- 형식 검사에 걸린 400과 본문이 한도를 넘은 413에는 `code`가 없을 수 있다. 상태로 가린다.
 - 형식 검사는 키 확인보다 먼저 한다. 키가 틀려도 형식이 어긋나면 400이다.
 - 발행이 503이면 접수됐는지 알 수 없다. 같은 `id`와 내용으로 다시 보낸다.
 

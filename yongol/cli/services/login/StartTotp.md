@@ -6,6 +6,7 @@
 
 ## tangdown:참조
 
+- `로그인` 은 `consumer/pkg/login` 에서 참조한다
 - `mfa` 은 `yongol/mfa` 에서 참조한다
 - `error` 은 `tangstd/errors` 에서 참조한다
 - `response` 은 `tangstd/response` 에서 참조한다
@@ -24,7 +25,8 @@
 
 - `StartTotp` 을 한다면
   1. `current-claim` 은 필수다
-  2. {claims: 맥락["current-claim"]} 로 `mfa`.`Start` 해서 {enabled: 맥락["mfa"]["enabled"], secret: 맥락["mfa"]["secret"], otpauth-uri: 맥락["mfa"]["otpauth-uri"]} 에 쓴다
-  3. `StartTotp 등록됨` 이면 {code: 409, message: "2단계 인증이 이미 등록돼 있습니다"} 로 `error`.`Response` 한다
-  4. {name: "Cache-Control", value: "no-store"} 로 `response`.`Header` 한다
-  5. {secret: 맥락["mfa"]["secret"], otpauth-uri: 맥락["mfa"]["otpauth-uri"]} 로 `response`.`JSON` 한다
+  2. {email: 맥락["current-claim"]["email"]} 로 `로그인`.`Admit` 한다
+  3. {claims: 맥락["current-claim"]} 로 `mfa`.`Start` 해서 {enabled: 맥락["mfa"]["enabled"], secret: 맥락["mfa"]["secret"], otpauth-uri: 맥락["mfa"]["otpauth-uri"]} 에 쓴다
+  4. `StartTotp 등록됨` 이면 {code: 409, message: "2단계 인증이 이미 등록돼 있습니다"} 로 `error`.`Response` 한다
+  5. {name: "Cache-Control", value: "no-store"} 로 `response`.`Header` 한다
+  6. {secret: 맥락["mfa"]["secret"], otpauth-uri: 맥락["mfa"]["otpauth-uri"]} 로 `response`.`JSON` 한다

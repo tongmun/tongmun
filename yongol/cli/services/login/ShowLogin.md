@@ -29,7 +29,8 @@
 - `ShowLogin` 을 한다면
   1. `current-claim` 은 필수다
   2. `ShowLogin 문 열림` 이 아니면 {code: 503, message: "로그인이 설정되지 않았습니다"} 로 `error`.`Response` 한다
-  3. {user-code: 맥락["request"]["user-code"]} 로 `모델`.`KeyRequestShow` 해서 {result: 맥락["key-requests"]} 에 쓴다
-  4. `ShowLogin 아는 청` 이 아니면 {code: 404, message: "그런 확인 코드의 청이 없습니다"} 로 `error`.`Response` 한다
-  5. {name: "Cache-Control", value: "no-store"} 로 `response`.`Header` 한다
-  6. {user-code: 맥락["key-requests"]["user-code"], name: 맥락["key-requests"]["name"], publish: 맥락["key-requests"]["publish"], subscribe: 맥락["key-requests"]["subscribe"], expires-at: 맥락["key-requests"]["expires-at"], status: 맥락["key-requests"]["state"]} 로 `response`.`JSON` 한다
+  3. {email: 맥락["current-claim"]["email"]} 로 `로그인`.`Admit` 한다
+  4. {user-code: 맥락["request"]["user-code"]} 로 `모델`.`KeyRequestShow` 해서 {result: 맥락["key-requests"]} 에 쓴다
+  5. `ShowLogin 아는 청` 이 아니면 {code: 404, message: "그런 확인 코드의 청이 없습니다"} 로 `error`.`Response` 한다
+  6. {name: "Cache-Control", value: "no-store"} 로 `response`.`Header` 한다
+  7. {user-code: 맥락["key-requests"]["user-code"], name: 맥락["key-requests"]["name"], publish: 맥락["key-requests"]["publish"], subscribe: 맥락["key-requests"]["subscribe"], expires-at: 맥락["key-requests"]["expires-at"], status: 맥락["key-requests"]["state"]} 로 `response`.`JSON` 한다

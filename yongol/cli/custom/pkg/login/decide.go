@@ -27,6 +27,27 @@ var pool = sync.OnceValues(func() (*pgxpool.Pool, error) {
 
 type facts = map[string]any
 
+var errNotAllowed = tmerrors.New(http.StatusForbidden, "not_allowed", "이 계정으로는 청을 정할 수 없습니다")
+
+// invited는 이메일이 지금 허용 목록에 있는지다.
+func invited(email string) bool { return slices.Contains(allowed(), lower(email)) }
+
+// Admit은 로그인한 뒤에 허용 목록에서 빠진 사람을 막는다. 토큰은 끝날 때까지 살아 있으므로 작업마다 부른다.
+func Admit(c tm.Context, b tm.Backing) error {
+	email, err := tm.Arg[string](c, b, "email")
+	if err != nil {
+		return err
+	}
+	return judged(func() error {
+		c := tm.NewContext()
+		c.Set("approver", facts{"allowed": invited(email)})
+		if holds(c, policy.CheckingHeoyongAnDoenSaram) {
+			return errNotAllowed
+		}
+		return nil
+	})
+}
+
 // Approve는 청을 허락하고 같은 트랜잭션에서 키를 만든다.
 func Approve(c tm.Context, b tm.Backing) error { return decide(c, b, "approved") }
 
@@ -92,11 +113,11 @@ func settle(ctx context.Context, tx pgx.Tx, code, user, email, status string) (n
 	}
 	c := tm.NewContext()
 	c.Set("login", facts{"status": stored, "alive": alive})
-	c.Set("approver", facts{"second-factor": second, "allowed": slices.Contains(allowed(), lower(email))})
+	c.Set("approver", facts{"second-factor": second, "allowed": invited(email)})
 	if !holds(c, policy.CheckingCheongGyeoljeongHeoyong) {
 		switch {
 		case holds(c, policy.CheckingInjeungAepEopneunSaram), holds(c, policy.CheckingHeoyongAnDoenSaram):
-			return "", nil, tmerrors.New(http.StatusForbidden, "not_allowed", "이 계정으로는 청을 정할 수 없습니다")
+			return "", nil, errNotAllowed
 		case holds(c, policy.CheckingImiJeonghanCheong):
 			return "", nil, tmerrors.New(http.StatusConflict, "already_decided", "이미 정한 청입니다")
 		case holds(c, policy.CheckingKkeutnanCheong):

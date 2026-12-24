@@ -6,6 +6,7 @@
 
 ## tangdown:참조
 
+- `로그인` 은 `consumer/pkg/login` 에서 참조한다
 - `mfa` 은 `yongol/mfa` 에서 참조한다
 - `모델` 은 `yongol/model` 에서 참조한다
 - `인증` 은 `tangstd/auth` 에서 참조한다
@@ -29,10 +30,11 @@
 
 - `UseBackupCode` 을 한다면
   1. `current-claim` 은 필수다
-  2. {id: 맥락["current-claim"]["id"]} 로 `모델`.`UserFindByID` 해서 {result: 맥락["users"]} 에 쓴다
-  3. `UseBackupCode 계정 확인` 이 아니면 {code: 401, message: "코드가 맞지 않습니다"} 로 `error`.`Response` 한다
-  4. {claims: {id: 맥락["users"]["id"], email: 맥락["users"]["email"]}, code: 맥락["request"]["code"]} 로 `mfa`.`UseBackupCode` 해서 {failed: 맥락["mfa"]["failed"], claims: 맥락["mfa"]["claims"]} 에 쓴다
-  5. `UseBackupCode 실패` 면 {code: 401, message: "코드가 맞지 않습니다"} 로 `error`.`Response` 한다
-  6. {claims: 맥락["mfa"]["claims"]} 로 `인증`.`IssueToken` 해서 {access-token: 맥락["token"]} 에 쓴다
-  7. {name: "Cache-Control", value: "no-store"} 로 `response`.`Header` 한다
-  8. {access-token: 맥락["token"]} 로 `response`.`JSON` 한다
+  2. {email: 맥락["current-claim"]["email"]} 로 `로그인`.`Admit` 한다
+  3. {id: 맥락["current-claim"]["id"]} 로 `모델`.`UserFindByID` 해서 {result: 맥락["users"]} 에 쓴다
+  4. `UseBackupCode 계정 확인` 이 아니면 {code: 401, message: "코드가 맞지 않습니다"} 로 `error`.`Response` 한다
+  5. {claims: {id: 맥락["users"]["id"], email: 맥락["users"]["email"]}, code: 맥락["request"]["code"]} 로 `mfa`.`UseBackupCode` 해서 {failed: 맥락["mfa"]["failed"], claims: 맥락["mfa"]["claims"]} 에 쓴다
+  6. `UseBackupCode 실패` 면 {code: 401, message: "코드가 맞지 않습니다"} 로 `error`.`Response` 한다
+  7. {claims: 맥락["mfa"]["claims"]} 로 `인증`.`IssueToken` 해서 {access-token: 맥락["token"]} 에 쓴다
+  8. {name: "Cache-Control", value: "no-store"} 로 `response`.`Header` 한다
+  9. {access-token: 맥락["token"]} 로 `response`.`JSON` 한다

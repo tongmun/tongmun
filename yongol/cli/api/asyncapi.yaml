@@ -67,7 +67,7 @@ components:
     topics: {type: array, items: {type: string}}
     occurredAt: {type: string, format: date-time}
     messageRef:
-      description: 이 메시지가 답하는 요청. 답이 아니면 필드가 없다. 그 요청을 배달받은 인스턴스만 답할 수 있고, 답은 요청한 인스턴스만 받는다.
+      description: 이 메시지가 답하는 요청. 답이 아니면 필드가 없다. 그 요청을 배달받았고 지금도 그 주제를 받을 권한이 있는 인스턴스만 답할 수 있고, 답은 요청한 인스턴스만 받는다.
       type: object
       additionalProperties: false
       required: [publisher, id]

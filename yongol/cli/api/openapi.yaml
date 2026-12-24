@@ -246,6 +246,7 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/TotpSecret'}
         "401": {$ref: '#/components/responses/Error'}
+        "403": {$ref: '#/components/responses/Error'}
         "409": {$ref: '#/components/responses/Error'}
         "429": {$ref: '#/components/responses/Error'}
   /v1/login/totp/confirm:
@@ -267,6 +268,7 @@ paths:
               schema: {$ref: '#/components/schemas/Enrolled'}
         "400": {$ref: '#/components/responses/Error'}
         "401": {$ref: '#/components/responses/Error'}
+        "403": {$ref: '#/components/responses/Error'}
         "429": {$ref: '#/components/responses/Error'}
   /v1/login/totp/verify:
     post:
@@ -287,6 +289,7 @@ paths:
               schema: {$ref: '#/components/schemas/Session'}
         "400": {$ref: '#/components/responses/Error'}
         "401": {$ref: '#/components/responses/Error'}
+        "403": {$ref: '#/components/responses/Error'}
         "429": {$ref: '#/components/responses/Error'}
   /v1/login/totp/backup:
     post:
@@ -307,6 +310,7 @@ paths:
               schema: {$ref: '#/components/schemas/Session'}
         "400": {$ref: '#/components/responses/Error'}
         "401": {$ref: '#/components/responses/Error'}
+        "403": {$ref: '#/components/responses/Error'}
         "429": {$ref: '#/components/responses/Error'}
   /v1/login/approve:
     post:
@@ -395,7 +399,7 @@ components:
           type: object
           additionalProperties: true
         reply_to:
-          description: 이 메시지가 어느 요청에 대한 답인지 가리킨다. 답이 아니면 넣지 않는다. 그 요청을 배달받은 이름만 답할 수 있고(아니면 403), 답은 요청한 이름만 받는다.
+          description: 이 메시지가 어느 요청에 대한 답인지 가리킨다. 답이 아니면 넣지 않는다. 그 요청을 배달받았고 지금도 그 주제를 받을 권한이 있는 이름만 답할 수 있고(아니면 403), 답은 요청한 이름만 받는다.
           $ref: '#/components/schemas/MessageRef'
     PendingDelivery:
       type: object
@@ -460,11 +464,13 @@ components:
           description: 발행을 허락받으려는 주제. 없으면 빈 배열.
           type: array
           uniqueItems: true
+          maxItems: 64
           items: {$ref: '#/components/schemas/Name'}
         subscribe:
           description: 수신을 허락받으려는 주제. 없으면 빈 배열.
           type: array
           uniqueItems: true
+          maxItems: 64
           items: {$ref: '#/components/schemas/Name'}
         key_hash:
           description: 키 문자열 전체(tmk1_ 포함)의 SHA-256. 소문자 16진수.

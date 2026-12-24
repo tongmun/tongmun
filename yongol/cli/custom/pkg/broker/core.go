@@ -255,13 +255,16 @@ func publish(ctx context.Context, tx pgx.Tx, c tangine.Context, acl approval, in
 			return frame{}, err
 		}
 	}
-	handler := false
+	var handler, handlerAllowed bool
 	if req.ReplyTo != nil {
 		// deliveries는 messages를 참조하므로 배달 기록이 있으면 요청도 있다.
 		if err := tx.QueryRow(ctx, `
-			SELECT EXISTS (SELECT 1 FROM tongmun.deliveries
-			WHERE instance = $1 AND publisher = $2 AND id = $3 AND delivered_at IS NOT NULL)`,
-			instance, req.ReplyTo.Publisher, req.ReplyTo.ID).Scan(&handler); err != nil {
+			SELECT d.delivered_at IS NOT NULL, m.topic = ANY ($4::text[])
+			FROM tongmun.deliveries d
+			JOIN tongmun.messages m USING (publisher, id)
+			WHERE d.instance = $1 AND d.publisher = $2 AND d.id = $3`,
+			instance, req.ReplyTo.Publisher, req.ReplyTo.ID, acl.subscribe).
+			Scan(&handler, &handlerAllowed); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return frame{}, err
 		}
 	}
@@ -272,6 +275,7 @@ func publish(ctx context.Context, tx pgx.Tx, c tangine.Context, acl approval, in
 		"same":             same,
 		"reply":            req.ReplyTo != nil,
 		"handler":          handler,
+		"handler-allowed":  handlerAllowed,
 	})
 
 	accepted := frame{Type: "accepted", Version: 1, Instance: instance, Publisher: req.Publisher, ID: req.ID}
