@@ -359,11 +359,14 @@ func TestPayloadKeepsItsText(t *testing.T) {
 	c.read(`{"type":"error","version":1,"code":"발행 내용 충돌"}`)
 
 	// 0.1.1이 저장한 원문도 같은 규칙으로 견주고 그대로 배달한다.
-	do(t, db, `INSERT INTO tongmun.messages (publisher, id, topic, occurred_at, subject, payload) VALUES ('a', '0', 'p', '2026-12-24T09:10:00Z', 's', '{ "n" : 1.0, "b":[1e3] }')`)
-	do(t, db, `INSERT INTO tongmun.deliveries (instance, publisher, id) VALUES ('a', 'a', '0')`)
+	do(t, db, `INSERT INTO tongmun.messages (publisher, id, topic, occurred_at, subject, payload) VALUES
+		('a', '0', 'p', '2026-12-24T09:10:00Z', 's', '{ "n" : 1.0, "b":[1e3] }'), ('a', 'loose', 'p', '2026-12-24T9:10:00Z', 's', '{}')`)
+	do(t, db, `INSERT INTO tongmun.deliveries (instance, publisher, id) VALUES ('a', 'a', '0'), ('a', 'a', 'loose')`)
 	c.publish("a", "0", "p", `{"b":[1e3],"n":1.0}`)
 	c.ack("a", "1")
 	c.read(deliveryOf("a", "0", "p", `{"n":1.0,"b":[1e3]}`))
+	c.ack("a", "0")
+	c.read(strings.Replace(deliveryOf("a", "loose", "p", `{}`), "T09:", "T9:", 1)) // 그때 받아들인 느슨한 시각도 막히지 않는다
 }
 
 // 연결마다 미확인 배달은 한 건이고 접수한 순서로 온다. 등록을 바꾸면 그 등록에 맞춘다.

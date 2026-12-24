@@ -152,7 +152,7 @@ components:
           publisher: {$ref: '#/components/schemas/name'}
           id: {$ref: '#/components/schemas/name'}
           topic: {$ref: '#/components/schemas/name'}
-          occurred_at: {$ref: '#/components/schemas/occurredAt'}
+          occurred_at: {type: string, description: 발행이 적은 글자 그대로다. 예전에 접수한 느슨한 시각도 배달이 막히지 않게 꼴을 다시 보지 않는다}
           subject: {$ref: '#/components/schemas/name'}
           payload: {type: object}
           reply_to: {$ref: '#/components/schemas/messageRef'}
