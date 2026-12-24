@@ -1,0 +1,24 @@
+# 서비스를 거치지 않고 파드 주소로 바로 오는 길을 막는다. 파드 주소가 바깥 망에서 보이는 클러스터(EKS 등)가 있다.
+# 네트워크 플러그인이 NetworkPolicy를 지원하지 않거나 꺼 두었으면 오류 없이 무시된다.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: tongmun
+  labels:
+    app.kubernetes.io/name: tongmun
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: tongmun
+  policyTypes: ["Ingress"]
+  ingress:
+    # wss는 어디서든 받는다. 상호 TLS가 지킨다.
+    - ports:
+        - protocol: TCP
+          port: 8443
+    # https는 이 클러스터의 파드에서만 받는다.
+    - from:
+        - namespaceSelector: {}
+      ports:
+        - protocol: TCP
+          port: 8444
