@@ -1,4 +1,4 @@
-module github.com/tangine/tongmun/go
+module github.com/tongmun/tongmun/go
 
 go 1.23
 

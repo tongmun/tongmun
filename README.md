@@ -130,11 +130,11 @@ UPDATE tongmun.approvals SET revoked_at=clock_timestamp() WHERE instance=$1;
 Go 1.23 이상에서 사용한다. 이 저장소를 애플리케이션과 같은 상위 폴더에 `tongmun`이라는 이름으로 받아 두었다면 애플리케이션의 Go 모듈 루트에서 다음과 같이 연결한다.
 
 ```sh
-go mod edit -replace=github.com/tangine/tongmun/go=../tongmun/go
-go get github.com/tangine/tongmun/go/pkg/tongmun
+go mod edit -replace=github.com/tongmun/tongmun/go=../tongmun/go
+go get github.com/tongmun/tongmun/go/pkg/tongmun
 ```
 
-`import "github.com/tangine/tongmun/go/pkg/tongmun"`으로 가져오면 패키지 이름은 `tongmun`이다. 전송에는 [coder/websocket](https://github.com/coder/websocket)을 쓴다. 운영자가 조직 연결을 선택했을 때만 `Connect`를 호출한다. 로컬 예제의 `token`은 이 인스턴스에 발급한 값이고, `ctx`에는 호출자가 작업에 맞는 기한을 지정한다.
+`import "github.com/tongmun/tongmun/go/pkg/tongmun"`으로 가져오면 패키지 이름은 `tongmun`이다. 전송에는 [coder/websocket](https://github.com/coder/websocket)을 쓴다. 운영자가 조직 연결을 선택했을 때만 `Connect`를 호출한다. 로컬 예제의 `token`은 이 인스턴스에 발급한 값이고, `ctx`에는 호출자가 작업에 맞는 기한을 지정한다.
 
 ```go
 cfg := tongmun.Config{
