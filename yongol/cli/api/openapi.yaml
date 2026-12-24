@@ -9,8 +9,7 @@ info:
     모든 본문은 UTF-8 JSON이다. 요청 본문은 1 MiB(1,048,576바이트)까지다.
 
     메시지 작업은 모두 Authorization: Bearer tmk1_<난수 32바이트의 base64url, 채움 문자 없이 43자>를 요구한다.
-    용골의 bearer 스킴은 JWT만 받으므로 security를 비워 적고, 키는 broker가 승인 목록과 대조한다.
-    키가 없거나, 끊겼거나, 만료됐으면 401이다.
+    키가 없거나, 끊겼거나, 만료됐으면 401이다. 키는 본문을 읽기 전에 broker가 승인 목록과 대조한다.
 security:
   - bearerAuth: []
 tags:
@@ -21,7 +20,7 @@ paths:
     get:
       operationId: Whoami
       tags: [message]
-      security: []
+      security: [{keyAuth: []}]
       summary: 이 키가 누구이고 어떤 주제가 허락됐는지 답한다.
       responses:
         "200":
@@ -34,7 +33,7 @@ paths:
     post:
       operationId: PublishMessage
       tags: [message]
-      security: []
+      security: [{keyAuth: []}]
       summary: 메시지 하나를 발행한다.
       description: |
         발행자는 키의 이름이다. 통문은 메시지와 구독자별 전달 기록을 저장한 뒤 accepted로 답한다.
@@ -60,11 +59,12 @@ paths:
     get:
       operationId: ListDeliveries
       tags: [message]
-      security: []
+      security: [{keyAuth: []}]
       summary: 이 키 앞으로 쌓인, 아직 확인하지 않은 배달을 오래된 것부터 준다.
       description: |
         확인(ack)하기 전에는 다시 물으면 같은 배달이 다시 나온다.
         쌓인 것이 없으면 wait 초까지 기다렸다가 빈 목록으로 답한다.
+        동시에 기다리는 조회가 너무 많으면 429다. 쌓인 것이 있거나 wait가 0이면 429로 막지 않는다.
         reply_to_id를 주면 이 키가 발행한 그 메시지를 reply_to로 가리키는 배달만 준다.
       parameters:
         - name: limit
@@ -91,11 +91,12 @@ paths:
                     items: {$ref: '#/components/schemas/PendingDelivery'}
         "400": {$ref: '#/components/responses/Error'}
         "401": {$ref: '#/components/responses/Error'}
+        "429": {$ref: '#/components/responses/Error'}
   /v1/deliveries/ack:
     post:
       operationId: AckDelivery
       tags: [message]
-      security: []
+      security: [{keyAuth: []}]
       summary: 받은 배달 하나의 수신을 확인한다.
       description: |
         publisher와 id는 받은 배달의 값이다. 처리했거나 나중에 처리할 수 있게 저장한 뒤에 부른다.
@@ -123,6 +124,7 @@ paths:
         명령이 키를 만들고 그 SHA-256(소문자 16진수)만 보낸다. 키 원문은 보내지 않는다.
         통문은 청을 저장하고, 사람이 브라우저로 열 주소와 화면에서 대조할 확인 코드를 돌려준다.
         청은 expires_at에 끝난다. 사람이 허락하기 전에는 아무 권한도 생기지 않는다.
+        기다리는 청이 너무 많으면 503이다. 청이 끝나면 자리가 난다.
       security: []
       requestBody:
         required: true
@@ -363,7 +365,13 @@ components:
     bearerAuth:
       type: http
       scheme: bearer
+      bearerFormat: JWT
       description: 로그인 화면이 쓰는 짧은 토큰이다. 메시지 작업의 키(tmk1_)와 다르다.
+    keyAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: tmk1_
+      description: 로그인 절차로 받은 키다.
   responses:
     Error:
       description: 거절. code가 사유다.

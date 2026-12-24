@@ -2,12 +2,11 @@ package broker
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
-	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -15,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	tm "github.com/tangine/tangine/go/pkg/tangine"
 	service "github.com/tangine/tangstd/go/pkg/errors"
+	"tongmun/internal/apikey"
 	"tongmun/internal/tangdown/cli/services/policy"
 )
 
@@ -24,6 +24,44 @@ const keyPrefix = "tmk1_"
 type door struct {
 	db      *pgxpool.Pool
 	closing <-chan struct{}
+	waits   waits
+}
+
+// 동시에 기다리는 조회의 상한. 하나가 0.5초마다 DB를 보고 연결과 고루틴을 붙든다.
+// tongctl은 명령 하나가 조회 하나를 기다리므로 한 키로 열여섯 명령을 함께 돌릴 수 있다.
+const (
+	maxKeyWaits = 16
+	maxWaits    = 128
+)
+
+// waits는 기다리는 조회의 수다. 이 프로세스의 것만 센다.
+type waits struct {
+	mu    sync.Mutex
+	total int
+	byKey map[string]int
+}
+
+func (w *waits) enter(name string) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.total >= maxWaits || w.byKey[name] >= maxKeyWaits {
+		return false
+	}
+	if w.byKey == nil {
+		w.byKey = map[string]int{}
+	}
+	w.total++
+	w.byKey[name]++
+	return true
+}
+
+func (w *waits) leave(name string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.total--
+	if w.byKey[name]--; w.byKey[name] == 0 {
+		delete(w.byKey, name)
+	}
 }
 
 var opened atomic.Pointer[door]
@@ -53,6 +91,7 @@ var refusals = map[string]struct {
 	"reply_not_allowed":    {403, "이 키가 받은 요청이 아니어서 답할 수 없습니다"},
 	"message_conflict":     {409, "같은 식별자로 다른 내용을 이미 발행했습니다"},
 	"delivery_not_found":   {404, "그런 배달이 없습니다"},
+	"rate_limit_exceeded":  {429, "동시에 기다리는 조회가 너무 많습니다"},
 	"unavailable":          {503, "잠시 처리할 수 없습니다"},
 }
 
@@ -72,43 +111,42 @@ type caller struct {
 	credential credential
 }
 
-// admit은 요청의 키를 승인 목록과 대조한다. OpenAPI에는 보안 요구가 없으므로 작업마다 이것부터 부른다.
+func init() { apikey.Lookup = lookup }
+
+// lookup은 서버가 본문을 읽기 전에 부른다. hash는 꼴을 확인한 키 전체의 SHA-256이다.
+// 돌려준 값은 맥락의 current-claim이 된다. 유효한 승인이 없으면 nil이다.
+func lookup(ctx context.Context, hash string) (map[string]any, error) {
+	d := opened.Load()
+	if d == nil {
+		return nil, errors.New("저장소가 준비되지 않았습니다")
+	}
+	k := credential{hash: hash}
+	name, err := k.identity(ctx, d.db)
+	if err != nil {
+		return nil, errors.New("승인 목록을 읽지 못했습니다")
+	}
+	if name == "" {
+		return nil, nil
+	}
+	return map[string]any{"api-key-id": name, "key-hash": hash, "revision": k.revision}, nil
+}
+
+// admit은 lookup이 확인한 키로 요청자를 정한다. 그 뒤 철회와 변경은 기록과 같은 트랜잭션에서 다시 본다.
 func admit(c tm.Context) (caller, error) {
 	r, _ := tm.GoContext(c).Value(gin.ContextRequestKey).(*http.Request)
 	d := opened.Load()
 	if r == nil || d == nil {
 		return caller{}, refuse("unavailable")
 	}
-	hash, ok := keyHash(r.Header.Values("Authorization"))
-	if !ok {
+	v, _ := c.Get("current-claim")
+	claim, _ := v.(map[string]any)
+	name, _ := claim["api-key-id"].(string)
+	hash, _ := claim["key-hash"].(string)
+	revision, _ := claim["revision"].(string)
+	if name == "" || hash == "" || revision == "" {
 		return caller{}, refuse("unauthorized")
 	}
-	a := caller{door: d, request: r, credential: credential{hash: hash}}
-	name, err := a.credential.identity(r.Context(), d.db)
-	if err != nil {
-		return caller{}, failed(err)
-	}
-	if name == "" {
-		return caller{}, refuse("unauthorized")
-	}
-	a.name = name
-	return a, nil
-}
-
-// keyHash는 키의 꼴(tmk1_과 난수 32바이트의 base64url 43자)을 엄격히 보고 SHA-256을 준다.
-func keyHash(headers []string) (string, bool) {
-	if len(headers) != 1 {
-		return "", false
-	}
-	key, bearer := strings.CutPrefix(headers[0], "Bearer ")
-	random, prefixed := strings.CutPrefix(key, keyPrefix)
-	if !bearer || !prefixed || len(random) != 43 || strings.ContainsAny(random, "\r\n") {
-		return "", false
-	}
-	if raw, err := base64.RawURLEncoding.Strict().DecodeString(random); err != nil || len(raw) != 32 {
-		return "", false
-	}
-	return digest([]byte(key)), true
+	return caller{door: d, request: r, name: name, credential: credential{hash: hash, revision: revision}}, nil
 }
 
 // body는 요청 본문을 받은 그대로 읽는다. 맥락의 값은 수를 float64로 바꾼 뒤라 쓰지 않는다.
@@ -267,6 +305,7 @@ func Deliveries(c tm.Context, b tm.Backing) error {
 
 func (a caller) await(limit int, wait time.Duration, replyTo string) ([]frame, error) {
 	deadline := time.Now().Add(wait)
+	waiting := false
 	for {
 		ctx, cancel := context.WithTimeout(a.request.Context(), 5*time.Second)
 		found, valid, err := backlog(ctx, a.db, a.name, a.credential, limit, replyTo)
@@ -280,6 +319,14 @@ func (a caller) await(limit int, wait time.Duration, replyTo string) ([]frame, e
 		left := time.Until(deadline)
 		if len(found) > 0 || left <= 0 {
 			return found, nil
+		}
+		// 줄 것이 있으면 상한과 상관없이 주고, 기다려야 할 때만 자리를 잡는다.
+		if !waiting {
+			if !a.waits.enter(a.name) {
+				return nil, refuse("rate_limit_exceeded")
+			}
+			defer a.waits.leave(a.name)
+			waiting = true
 		}
 		select {
 		case <-time.After(min(left, 500*time.Millisecond)):

@@ -1,6 +1,6 @@
 # 키 발급 청
 
-아무 권한도 만들지 않는다. 이름이 이미 쓰이는지 알리지 않는다. 인증하지 않은 쪽에 이름의 존재를 알려 주게 되기 때문이다.
+아무 권한도 만들지 않는다. 기다리는 청의 수에는 상한이 있다. 차면 오래된 청을 밀어내지 않고 새 청을 503으로 거절한다. 밀어내면 남이 청을 쏟아 허락 직전의 청을 지울 수 있기 때문이다. 이름이 이미 쓰이는지 알리지 않는다. 인증하지 않은 쪽에 이름의 존재를 알려 주게 되기 때문이다.
 
 ## tangdown:주제
 
@@ -34,9 +34,10 @@
 - `StartLogin` 을 한다면
   1. `StartLogin 문 열림` 이 아니면 {code: 503, message: "로그인이 설정되지 않았습니다"} 로 `error`.`Response` 한다
   2. `StartLogin 형식 맞음` 이 아니면 {code: 400, message: "이름이나 주제의 형식이 맞지 않습니다"} 로 `error`.`Response` 한다
-  3. `모델`.`KeyRequestPurge` 한다
-  4. `로그인`.`Issue` 해서 {request-id: 맥락["issued"]["request-id"], request-hash: 맥락["issued"]["request-hash"], user-code: 맥락["issued"]["user-code"], verification-url: 맥락["issued"]["verification-url"]} 에 쓴다
-  5. {request-hash: 맥락["issued"]["request-hash"], user-code: 맥락["issued"]["user-code"], name: 맥락["request"]["name"], publish: 맥락["request"]["publish"], subscribe: 맥락["request"]["subscribe"], key-hash: 맥락["request"]["key-hash"]} 로 `모델`.`KeyRequestCreate` 해서 {result: 맥락["key-requests"]} 에 쓴다
-  6. `StartLogin 저장됨` 이 아니면 {code: 503, message: "청을 저장하지 못했습니다"} 로 `error`.`Response` 한다
-  7. {name: "Cache-Control", value: "no-store"} 로 `response`.`Header` 한다
-  8. {request-id: 맥락["issued"]["request-id"], user-code: 맥락["issued"]["user-code"], verification-url: 맥락["issued"]["verification-url"], expires-at: 맥락["key-requests"]["expires-at"], interval: 3} 로 `response`.`JSON` 한다
+  3. `모델`.`KeyRequestTurn` 해서 {result: 맥락["turn"]} 에 쓴다
+  4. `모델`.`KeyRequestPurge` 한다
+  5. `로그인`.`Issue` 해서 {request-id: 맥락["issued"]["request-id"], request-hash: 맥락["issued"]["request-hash"], user-code: 맥락["issued"]["user-code"], verification-url: 맥락["issued"]["verification-url"]} 에 쓴다
+  6. {request-hash: 맥락["issued"]["request-hash"], user-code: 맥락["issued"]["user-code"], name: 맥락["request"]["name"], publish: 맥락["request"]["publish"], subscribe: 맥락["request"]["subscribe"], key-hash: 맥락["request"]["key-hash"]} 로 `모델`.`KeyRequestCreate` 해서 {result: 맥락["key-requests"]} 에 쓴다
+  7. `StartLogin 저장됨` 이 아니면 {code: 503, message: "기다리는 청이 너무 많습니다. 잠시 뒤에 다시 청하세요"} 로 `error`.`Response` 한다
+  8. {name: "Cache-Control", value: "no-store"} 로 `response`.`Header` 한다
+  9. {request-id: 맥락["issued"]["request-id"], user-code: 맥락["issued"]["user-code"], verification-url: 맥락["issued"]["verification-url"], expires-at: 맥락["key-requests"]["expires-at"], interval: 3} 로 `response`.`JSON` 한다
