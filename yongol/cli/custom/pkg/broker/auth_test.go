@@ -28,7 +28,7 @@ func TestWSAuthBoundary(t *testing.T) {
 	}
 }
 func TestTLSIdentity(t *testing.T) {
-	u, _ := url.Parse("spiffe://pyeonjeon.test/pyeonjeon/office-a")
+	u, _ := url.Parse("spiffe://tongmun.test/tongmun/office-a")
 	cert := &x509.Certificate{URIs: []*url.URL{u}, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}, NotAfter: time.Now().Add(time.Hour)}
 	r := &http.Request{Header: make(http.Header), TLS: &tls.ConnectionState{PeerCertificates: []*x509.Certificate{cert}}}
 	assert := func(want bool) {

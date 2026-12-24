@@ -1,4 +1,4 @@
-module github.com/tangine/pyeonjeon/go
+module github.com/tangine/tongmun/go
 
 go 1.23
 

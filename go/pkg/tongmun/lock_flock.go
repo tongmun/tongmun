@@ -1,6 +1,6 @@
 //go:build darwin || dragonfly || freebsd || linux || netbsd || openbsd
 
-package pyeonjeon
+package tongmun
 
 import (
 	"os"

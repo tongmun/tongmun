@@ -22,7 +22,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/jackc/pgx/v5/pgxpool"
 	tm "github.com/tangine/tangine/go/pkg/tangine"
-	"pyeonjeon/internal/tangdown/cli/services/policy"
+	"tongmun/internal/tangdown/cli/services/policy"
 )
 
 func database(ctx context.Context) (*pgxpool.Pool, error) {
@@ -56,7 +56,7 @@ type endpoint struct {
 func listen(raw string) (addr string, secure bool, err error) {
 	u, e := url.Parse(raw)
 	if e != nil || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.Path != "/ws" || u.RawPath != "" || u.Port() == "" || net.ParseIP(u.Hostname()) == nil || (u.Scheme != "ws" && u.Scheme != "wss") {
-		return "", false, errors.New("PYEONJEON_URL에 ws[s]://IP:port/ws 지정 필요")
+		return "", false, errors.New("TONGMUN_URL에 ws[s]://IP:port/ws 지정 필요")
 	}
 	if u.Scheme == "ws" && !net.ParseIP(u.Hostname()).IsLoopback() {
 		return "", false, errors.New("ws는 로컬 루프백에만 허용됩니다")
@@ -66,7 +66,7 @@ func listen(raw string) (addr string, secure bool, err error) {
 
 // Serve는 용골 CLI가 호출하는 WebSocket 중개 업무다.
 func Serve(c tm.Context, _ tm.Backing) error {
-	addr, secure, e := listen(os.Getenv("PYEONJEON_URL"))
+	addr, secure, e := listen(os.Getenv("TONGMUN_URL"))
 	if e != nil {
 		return e
 	}
@@ -74,7 +74,7 @@ func Serve(c tm.Context, _ tm.Backing) error {
 	defer cancel()
 	s := &http.Server{Addr: addr, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 8192, ErrorLog: log.New(io.Discard, "", 0), BaseContext: func(net.Listener) context.Context { return ctx }}
 	if secure {
-		pem, e := os.ReadFile(os.Getenv("PYEONJEON_CLIENT_CA"))
+		pem, e := os.ReadFile(os.Getenv("TONGMUN_CLIENT_CA"))
 		roots := x509.NewCertPool()
 		if e != nil || !roots.AppendCertsFromPEM(pem) {
 			return errors.New("클라이언트 CA를 확인하세요")
@@ -89,7 +89,7 @@ func Serve(c tm.Context, _ tm.Backing) error {
 	s.Handler = &endpoint{db: db, live: map[string]*session{}}
 	go func() { <-ctx.Done(); s.Close() }()
 	if secure {
-		e = s.ListenAndServeTLS(os.Getenv("PYEONJEON_TLS_CERT"), os.Getenv("PYEONJEON_TLS_KEY"))
+		e = s.ListenAndServeTLS(os.Getenv("TONGMUN_TLS_CERT"), os.Getenv("TONGMUN_TLS_KEY"))
 	} else {
 		e = s.ListenAndServe()
 	}
@@ -141,7 +141,7 @@ func (a *credential) identity(ctx context.Context, db *pgxpool.Pool) string {
 	c, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	var id, revision string
-	err := db.QueryRow(c, `SELECT instance,xmin::text FROM pyeonjeon.approvals WHERE `+matchCredential+` AND revoked_at IS NULL AND expires_at>clock_timestamp()`, a.hash, a.uri, a.cert).Scan(&id, &revision)
+	err := db.QueryRow(c, `SELECT instance,xmin::text FROM tongmun.approvals WHERE `+matchCredential+` AND revoked_at IS NULL AND expires_at>clock_timestamp()`, a.hash, a.uri, a.cert).Scan(&id, &revision)
 	if a.revision == "" {
 		a.revision = revision
 	}

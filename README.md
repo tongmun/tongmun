@@ -1,6 +1,6 @@
-# 편전(Pyeonjeon)
+# 통문(Tongmun)
 
-편전(便殿, Pyeonjeon)은 토문들의 업무 메시지를 중개하는 용골 기반 서버와 Go 클라이언트를 제공한다. 토문은 하나의 목표를 지속적으로 책임지고, 필요한 기능을 어떤 순서로 쓸지 결정하는 프로그램이다.
+통문(通文, Tongmun)은 토문들의 업무 메시지를 중개하는 용골 기반 서버와 Go 클라이언트를 제공한다. 토문은 하나의 목표를 지속적으로 책임지고, 필요한 기능을 어떤 순서로 쓸지 결정하는 프로그램이다.
 
 | 목적 | 시작점 |
 |---|---|
@@ -8,13 +8,13 @@
 | Go 프로그램에서 결과를 보고하고 상태 요청에 답한다 | [공용 세션](#공용-세션) |
 | 직접 발행·구독하고 수신 확인 시점을 제어한다 | [Go 클라이언트](#go-클라이언트) · [언어 독립 메시지 계약 v1](#메시지-계약-v1) |
 
-현재 실행 가능한 업무는 `pajeon serve`다. `pajeon check`는 명세만 있으며 실행하면 미구현 오류로 종료한다. 업무 배정·제출·검증은 보류 중이다. [라이선스](LICENSE) · [제3자 고지](NOTICE)
+현재 실행 가능한 업무는 `tongmun serve`다. `tongmun check`는 명세만 있으며 실행하면 미구현 오류로 종료한다. 업무 배정·제출·검증은 보류 중이다. [라이선스](LICENSE) · [제3자 고지](NOTICE)
 
 ## 독립 운용과 연결
 
 **토문은 독립 운용이 기본이다.** 설치만으로 중개 서버를 찾거나 접속하지 않는다. 운영자가 연결을 명시적으로 설정한 토문만 서버에 접속한다.
 
-`pajeon serve`는 PostgreSQL에 발행 원문과 구독자별 전달·수신 확인 기록을 보존한다. 토문이 WebSocket으로 먼저 접속하고, 같은 연결로 메시지를 보내고 받는다. 토문은 수신 포트를 열지 않으며 서로의 실행 파일을 호출하거나 실행 경로를 등록하지 않는다.
+`tongmun serve`는 PostgreSQL에 발행 원문과 구독자별 전달·수신 확인 기록을 보존한다. 토문이 WebSocket으로 먼저 접속하고, 같은 연결로 메시지를 보내고 받는다. 토문은 수신 포트를 열지 않으며 서로의 실행 파일을 호출하거나 실행 경로를 등록하지 않는다.
 
 계약은 WebSocket과 JSON만 전제로 한다. 어떤 언어로 만든 토문이든 이 문서대로 주고받으면 참여할 수 있다. 서버와 SDK는 별도 Go 모듈로 빌드하며 서로의 코드를 가져오지 않는다.
 
@@ -29,36 +29,36 @@ yongl check yongol
 yongl gen yongol artifacts
 cd artifacts/backend
 go test ./...
-go build -o pajeon ./cmd/pajeon
-./pajeon serve --help
+go build -o tongmun ./cmd/tongmun
+./tongmun serve --help
 ```
 
 생성한 서버를 실행하려면 `artifacts/backend`에서 아래와 같이 설정한다. PostgreSQL 연결은 PGHOST, PGPORT, PGUSER, PGDATABASE, PGPASSFILE 등 표준 환경변수를 쓴다. PGDATABASE는 필수다. 비밀번호를 명령행에 넣지 않는다. 외부 DB는 PGSSLMODE=verify-full과 신뢰할 루트 인증서를 사용한다. 첫 실행 때 전용 스키마와 테이블을 생성한다.
 
 ```sh
-export PGDATABASE=pyeonjeon
-export PYEONJEON_URL=wss://127.0.0.1:8443/ws
-export PYEONJEON_TLS_CERT=/run/pyeonjeon/server-chain.pem
-export PYEONJEON_TLS_KEY=/run/pyeonjeon/server.key
-export PYEONJEON_CLIENT_CA=/run/pyeonjeon/client-ca.pem
-./pajeon serve
+export PGDATABASE=tongmun
+export TONGMUN_URL=wss://127.0.0.1:8443/ws
+export TONGMUN_TLS_CERT=/run/tongmun/server-chain.pem
+export TONGMUN_TLS_KEY=/run/tongmun/server.key
+export TONGMUN_CLIENT_CA=/run/tongmun/client-ca.pem
+./tongmun serve
 ```
 
-서버의 수신 주소는 IP와 포트, `/ws` 경로를 지정한다. 예시의 루프백 주소는 같은 컴퓨터에서만 접근할 수 있다. 원격 접속을 받으려면 수신 IP를 바꾸고 클라이언트가 접속할 DNS 이름이나 IP가 서버 인증서의 SAN에 있는지 확인한다. 원격은 TLS 1.3 상호 인증을 사용한다. 서버는 전용 CA의 클라이언트 인증 체인과 승인한 URI SAN을 검사한다. WSS에서는 Bearer를 보내면 거부한다. 클라이언트도 서버 인증서의 신뢰 체인과 접속 대상 이름을 검증해야 한다. 실패해도 평문으로 재시도하지 않는다. 같은 PC에서만 명시적으로 PYEONJEON_URL=ws://127.0.0.1:8080/ws를 지정할 수 있다. 이 경우 인증서 없이 Bearer 토큰으로만 인증하므로 별도 시험용 DB를 권장한다.
+서버의 수신 주소는 IP와 포트, `/ws` 경로를 지정한다. 예시의 루프백 주소는 같은 컴퓨터에서만 접근할 수 있다. 원격 접속을 받으려면 수신 IP를 바꾸고 클라이언트가 접속할 DNS 이름이나 IP가 서버 인증서의 SAN에 있는지 확인한다. 원격은 TLS 1.3 상호 인증을 사용한다. 서버는 전용 CA의 클라이언트 인증 체인과 승인한 URI SAN을 검사한다. WSS에서는 Bearer를 보내면 거부한다. 클라이언트도 서버 인증서의 신뢰 체인과 접속 대상 이름을 검증해야 한다. 실패해도 평문으로 재시도하지 않는다. 같은 PC에서만 명시적으로 TONGMUN_URL=ws://127.0.0.1:8080/ws를 지정할 수 있다. 이 경우 인증서 없이 Bearer 토큰으로만 인증하므로 별도 시험용 DB를 권장한다.
 
 ### 승인과 철회
 
-WSS에서는 외부 PKI가 발급한 clientAuth 인증서에 인스턴스 고유 URI SAN을 하나만 넣는다. 예를 들어 `spiffe://pyeonjeon.test/pyeonjeon/office-a`와 승인 행의 cert_uri가 정확히 같아야 한다. 해당 URI 발급을 소유자에게만 허용하는 전용 CA를 신뢰한다. 같은 URI를 유지하면 인증서 갱신 후에도 재승인 없이 재접속한다. 지문을 추가 고정하려면 cert_hash를 채우고 갱신 때 관리자가 교체한다. 인증서 분실 시 즉시 승인을 철회하고 새 지문 또는 새 URI로 재승인한다. CA 철회 목록을 실시간 조회하지 않는다.
+WSS에서는 외부 PKI가 발급한 clientAuth 인증서에 인스턴스 고유 URI SAN을 하나만 넣는다. 예를 들어 `spiffe://tongmun.test/tongmun/office-a`와 승인 행의 cert_uri가 정확히 같아야 한다. 해당 URI 발급을 소유자에게만 허용하는 전용 CA를 신뢰한다. 같은 URI를 유지하면 인증서 갱신 후에도 재승인 없이 재접속한다. 지문을 추가 고정하려면 cert_hash를 채우고 갱신 때 관리자가 교체한다. 인증서 분실 시 즉시 승인을 철회하고 새 지문 또는 새 URI로 재승인한다. CA 철회 목록을 실시간 조회하지 않는다.
 
 로컬 WS에서는 인스턴스마다 암호학적 난수 32바이트 이상을 16진수로 표기한 토큰을 권장한다. CA 서명 키와 클라이언트 개인키를 서버에 전달하지 않는다. 토큰 원문과 개인키는 단말의 접근 제한 파일로 관리하고 로그·명령행·저장소에 남기지 않는다. 인증서 지문은 leaf DER의 SHA-256, 토큰 해시는 줄바꿈을 제외한 Bearer 값의 SHA-256이며 모두 소문자 16진수다.
 
 관리자가 별도 DB 권한으로 다음 형식의 매개변수 쿼리를 실행한다. 주제 배열은 정확히 일치하는 문자열만 허용한다. 초기 생성은 관리자 역할로 수행한 뒤 서버를 중지한다. 일반 실행은 별도 역할에 스키마 USAGE, 승인 목록 SELECT, 나머지 세 테이블 SELECT·INSERT·UPDATE, 등록 테이블 DELETE, 시퀀스 USAGE만 부여한다. 승인 행 하나에 토큰과 인증서 신원을 동시에 등록할 수 없다.
 
 ```sql
-INSERT INTO pyeonjeon.approvals(instance,cert_uri,expires_at,publish,subscribe)
+INSERT INTO tongmun.approvals(instance,cert_uri,expires_at,publish,subscribe)
 VALUES ($1,$2,$3,$4::text[],$5::text[]);
 -- 루프백 전용 계정은 cert_uri 대신 token_hash 사용
-UPDATE pyeonjeon.approvals SET revoked_at=clock_timestamp() WHERE instance=$1;
+UPDATE tongmun.approvals SET revoked_at=clock_timestamp() WHERE instance=$1;
 ```
 
 재승인은 관리자가 철회 시각도 명시적으로 NULL로 바꾼다. 승인 신원 불일치, 승인 만료·철회 시 연결이 끊긴다. 주제 변경을 포함해 승인 행을 수정하면 기존 연결을 종료한다. 유휴 연결도 0.5초마다 재확인한다. 서버 인증서와 CA 교체 때는 서버를 재시작한다.
@@ -66,15 +66,15 @@ UPDATE pyeonjeon.approvals SET revoked_at=clock_timestamp() WHERE instance=$1;
 ### 기존 MsgMan에서 이전
 
 1. 기존 `msgman serve`를 중지하고 전용 PostgreSQL 데이터베이스를 백업한다. 기존 데이터베이스 이름과 접속 계정은 그대로 써도 된다.
-2. 기존 `msgman` 스키마를 보존하려면 **새 서버를 처음 실행하기 전에** 관리자 권한으로 대상 데이터베이스를 확인한 뒤 `ALTER SCHEMA msgman RENAME TO pyeonjeon;`을 실행한다. 두 이름이 이미 함께 존재하면 중단하고 각각의 데이터부터 확인한다. 새 서버는 이전 스키마를 자동으로 옮기지 않는다.
-3. 환경변수 이름을 아래 표대로 바꾼다. 기존 인증서의 URI SAN과 승인 기록은 이름 변경만으로 바꿀 필요가 없다. 서비스 실행 명령은 `pajeon serve`로 바꾼다.
+2. 기존 `msgman` 스키마를 보존하려면 **새 서버를 처음 실행하기 전에** 관리자 권한으로 대상 데이터베이스를 확인한 뒤 `ALTER SCHEMA msgman RENAME TO tongmun;`을 실행한다. 두 이름이 이미 함께 존재하면 중단하고 각각의 데이터부터 확인한다. 새 서버는 이전 스키마를 자동으로 옮기지 않는다.
+3. 환경변수 이름을 아래 표대로 바꾼다. 기존 인증서의 URI SAN과 승인 기록은 이름 변경만으로 바꿀 필요가 없다. 서비스 실행 명령은 `tongmun serve`로 바꾼다.
 
 | 이전 설정 | 현재 설정 |
 |---|---|
-| `MSGMAN_URL` | `PYEONJEON_URL` |
-| `MSGMAN_TLS_CERT` | `PYEONJEON_TLS_CERT` |
-| `MSGMAN_TLS_KEY` | `PYEONJEON_TLS_KEY` |
-| `MSGMAN_CLIENT_CA` | `PYEONJEON_CLIENT_CA` |
+| `MSGMAN_URL` | `TONGMUN_URL` |
+| `MSGMAN_TLS_CERT` | `TONGMUN_TLS_CERT` |
+| `MSGMAN_TLS_KEY` | `TONGMUN_TLS_KEY` |
+| `MSGMAN_CLIENT_CA` | `TONGMUN_CLIENT_CA` |
 
 ### 인증과 권한을 나누는 기준
 
@@ -84,30 +84,30 @@ UPDATE pyeonjeon.approvals SET revoked_at=clock_timestamp() WHERE instance=$1;
 
 ## Go 클라이언트
 
-Go 1.23 이상에서 사용한다. 이 저장소를 애플리케이션과 같은 상위 폴더에 `pyeonjeon`이라는 이름으로 받아 두었다면 애플리케이션의 Go 모듈 루트에서 다음과 같이 연결한다.
+Go 1.23 이상에서 사용한다. 이 저장소를 애플리케이션과 같은 상위 폴더에 `tongmun`이라는 이름으로 받아 두었다면 애플리케이션의 Go 모듈 루트에서 다음과 같이 연결한다.
 
 ```sh
-go mod edit -replace=github.com/tangine/pyeonjeon/go=../pyeonjeon/go
-go get github.com/tangine/pyeonjeon/go/pkg/pyeonjeon
+go mod edit -replace=github.com/tangine/tongmun/go=../tongmun/go
+go get github.com/tangine/tongmun/go/pkg/tongmun
 ```
 
-`import "github.com/tangine/pyeonjeon/go/pkg/pyeonjeon"`으로 가져오면 패키지 이름은 `pyeonjeon`이다. 전송에는 [coder/websocket](https://github.com/coder/websocket)을 쓴다. 운영자가 조직 연결을 선택했을 때만 `Connect`를 호출한다. 로컬 예제의 `token`은 이 인스턴스에 발급한 값이고, `ctx`에는 호출자가 작업에 맞는 기한을 지정한다.
+`import "github.com/tangine/tongmun/go/pkg/tongmun"`으로 가져오면 패키지 이름은 `tongmun`이다. 전송에는 [coder/websocket](https://github.com/coder/websocket)을 쓴다. 운영자가 조직 연결을 선택했을 때만 `Connect`를 호출한다. 로컬 예제의 `token`은 이 인스턴스에 발급한 값이고, `ctx`에는 호출자가 작업에 맞는 기한을 지정한다.
 
 ```go
-cfg := pyeonjeon.Config{
+cfg := tongmun.Config{
     URL:       "ws://127.0.0.1:8080/ws",
     Token:     token,
     Instance:  "pushman-office",
     Publish:   []string{"git.uncommitted.detected"},
     Subscribe: []string{"git.status.requested"},
 }
-c, err := pyeonjeon.Connect(ctx, cfg)
+c, err := tongmun.Connect(ctx, cfg)
 if err != nil {
     return err
 }
 defer c.Close()
 
-return c.Publish(ctx, pyeonjeon.Message{
+return c.Publish(ctx, tongmun.Message{
     ID:         "evt-1042",
     Topic:      "git.uncommitted.detected",
     OccurredAt: time.Now().UTC(),
@@ -127,7 +127,7 @@ cert, err := tls.LoadX509KeyPair(certPath, keyPath)
 if err != nil {
     return err
 }
-cfg.URL = "wss://pyeonjeon.example.org:8443/ws"
+cfg.URL = "wss://tongmun.example.org:8443/ws"
 cfg.Token = ""
 cfg.RootCAs = roots
 cfg.ClientCertificate = &cert
@@ -137,7 +137,7 @@ cfg.ClientCertificate = &cert
 
 | 호출 | 의미 |
 |---|---|
-| `pyeonjeon.Connect(ctx, cfg)` | 인증하고 발행·구독 목록을 등록한 후 클라이언트를 반환한다. |
+| `tongmun.Connect(ctx, cfg)` | 인증하고 발행·구독 목록을 등록한 후 클라이언트를 반환한다. |
 | `c.Publish(ctx, m)` | 접수 확인을 기다린다. 발행자를 비우면 등록한 인스턴스 이름을 쓴다. |
 | `m, err := c.Receive(ctx)` | 배달을 기다린다. 자동으로 수신 확인을 보내지 않는다. |
 | `c.Ack(ctx, m)` | 받은 메시지를 안전하게 처리하거나 저장한 뒤 호출한다. |
@@ -151,7 +151,7 @@ cfg.ClientCertificate = &cert
 업무 한 번의 결과만 알리면 되는 토문은 `Connect` 대신 공용 세션을 쓴다. 연결 설정은 환경변수로만 받는다.
 
 ```go
-s := pyeonjeon.Start(ctx, "pushman", "sync", func(err error) { log.Print(err) })
+s := tongmun.Start(ctx, "pushman", "sync", func(err error) { log.Print(err) })
 defer s.Close()
 
 // 업무를 마친 뒤
@@ -160,7 +160,7 @@ s.Report("success", map[string]int64{"pushed": 3, "skipped": 1})
 
 | 호출 | 의미 |
 |---|---|
-| `pyeonjeon.Start(ctx, app, operation, warn)` | 세션을 시작하고 바로 돌아온다. 접속은 뒤에서 한다. `warn`은 `nil`이어도 된다. `ctx`가 끝나면 세션도 끝난다. |
+| `tongmun.Start(ctx, app, operation, warn)` | 세션을 시작하고 바로 돌아온다. 접속은 뒤에서 한다. `warn`은 `nil`이어도 된다. `ctx`가 끝나면 세션도 끝난다. |
 | `s.Report(outcome, counts)` | 최신 결과를 기록하고 바로 돌아온다. `outcome`은 `"success"`나 `"failure"`다. 보내기 전에 다시 부르면 마지막 것만 보낸다. |
 | `s.Close()` | 마지막 보고를 최대 3초 기다린 뒤 취소하고 정리를 최대 1초 더 기다린다. 등록은 해제하지 않는다. |
 
@@ -168,12 +168,12 @@ s.Report("success", map[string]int64{"pushed": 3, "skipped": 1})
 
 | 환경변수 | 쓰임 |
 |---|---|
-| `PYEONJEON_CLIENT_URL` | 접속할 주소. **없으면 세션은 아무 일도 하지 않는다.** 파일을 읽거나 만들지 않고 접속하지 않으며 `warn`도 부르지 않는다. |
-| `PYEONJEON_CLIENT_INSTANCE` | 인스턴스 식별자 |
-| `PYEONJEON_CLIENT_TOKEN_FILE` | `ws` 전용. Bearer 토큰이 든 파일의 경로 |
-| `PYEONJEON_CLIENT_CA_FILE`, `PYEONJEON_CLIENT_CERT_FILE`, `PYEONJEON_CLIENT_KEY_FILE` | `wss` 전용. 서버 CA, 클라이언트 인증서, 개인 키의 PEM 파일 경로. 셋 다 필요하다. |
+| `TONGMUN_CLIENT_URL` | 접속할 주소. **없으면 세션은 아무 일도 하지 않는다.** 파일을 읽거나 만들지 않고 접속하지 않으며 `warn`도 부르지 않는다. |
+| `TONGMUN_CLIENT_INSTANCE` | 인스턴스 식별자 |
+| `TONGMUN_CLIENT_TOKEN_FILE` | `ws` 전용. Bearer 토큰이 든 파일의 경로 |
+| `TONGMUN_CLIENT_CA_FILE`, `TONGMUN_CLIENT_CERT_FILE`, `TONGMUN_CLIENT_KEY_FILE` | `wss` 전용. 서버 CA, 클라이언트 인증서, 개인 키의 PEM 파일 경로. 셋 다 필요하다. |
 
-- 세션은 이 여섯 변수만 읽는다. 서버가 쓰는 `PYEONJEON_URL`과는 서로 영향을 주지 않는다.
+- 세션은 이 여섯 변수만 읽는다. 서버가 쓰는 `TONGMUN_URL`과는 서로 영향을 주지 않는다.
 - 주소 규칙은 `Connect`와 같다. 원격은 `wss` 상호 TLS만 되고, `ws`는 루프백 IP에만 접속한다.
 - 환경변수와 명령행에 토큰이나 키의 값을 넣지 않는다. 파일 경로만 넣는다.
 
@@ -194,7 +194,7 @@ s.Report("success", map[string]int64{"pushed": 3, "skipped": 1})
 - payload에는 고정 이름과 숫자 집계만 담는다. `app`, `operation`, `counts`의 이름은 영문자·숫자·`.`·`_`·`-` 64자 이하여야 하며, 실행 경로·오류 문장·업무 내용은 실을 수 없다.
 - `warn`이 받는 오류에는 토큰, 인증서, 파일 경로, 주소, 인스턴스 이름이 없다.
 
-같은 PC의 같은 계정에서 같은 인스턴스로 여러 프로세스가 실행되면 먼저 잠금을 잡은 프로세스만 접속한다. 나머지는 알림 없이 비연결로 동작한다. 잠금 파일은 사용자 캐시 폴더의 `pyeonjeon/` 아래에 인스턴스 이름의 해시로 만들며 내용은 없다. `Close`하거나 프로세스가 끝나면 잠금이 풀리고 파일은 지우지 않는다. Linux와 Windows에서 확인했다.
+같은 PC의 같은 계정에서 같은 인스턴스로 여러 프로세스가 실행되면 먼저 잠금을 잡은 프로세스만 접속한다. 나머지는 알림 없이 비연결로 동작한다. 잠금 파일은 사용자 캐시 폴더의 `tongmun/` 아래에 인스턴스 이름의 해시로 만들며 내용은 없다. `Close`하거나 프로세스가 끝나면 잠금이 풀리고 파일은 지우지 않는다. Linux와 Windows에서 확인했다.
 
 ### 검증 범위
 
@@ -227,7 +227,7 @@ Authorization: Bearer <인스턴스별 고유 토큰>
 
 - WS 토큰은 인스턴스마다 다르게 발급한다. 주소, 메시지 본문, 로그에 토큰을 적지 않는다.
 - WSS에서는 `Authorization`을 보내지 않는다. 서버는 신뢰하는 외부 CA가 발급한 `clientAuth` 인증서를 검증한 뒤 인증서의 단일 URI SAN을 승인 목록과 대조한다. URI는 호스트를 포함하는 절대 URI여야 하며 사용자 정보를 넣지 않는다.
-- 가령 `spiffe://pyeonjeon.test/pyeonjeon/office-a`를 승인한 인스턴스가 `office-a`라면 그 인증서로 `office-b`를 등록할 수 없다. URI는 조직에서 정하며 이 값은 시험용 예시다.
+- 가령 `spiffe://tongmun.test/tongmun/office-a`를 승인한 인스턴스가 `office-a`라면 그 인증서로 `office-b`를 등록할 수 없다. URI는 조직에서 정하며 이 값은 시험용 예시다.
 - 단말 키를 분실했다면 서버의 승인을 즉시 철회한다. 새 인증서 발급만으로 이전 인증서의 권한이 사라지지는 않는다.
 - 권한이 철회되거나 인증이 만료되면 서버가 세션을 닫는다. 새 자격 증명을 받기 전까지 독립 업무만 계속한다.
 
@@ -373,7 +373,7 @@ WebSocket 텍스트 메시지 하나에 UTF-8 JSON 객체 하나를 담는다. �
 | 재접속 | 토문이 스스로 다시 접속할지, 접속 간격과 응답 제한 시간 |
 | 설정 | 각 토문의 연결 명령과 설정 방식. Go 공용 세션은 위 환경변수를 사용한다. |
 
-## `pajeon check` · 보류
+## `tongmun check` · 보류
 
 **구현과 판정 기준 확정을 보류했다.** 다시 시작할 때도 다음 방침은 유지한다.
 
@@ -391,13 +391,13 @@ WebSocket 텍스트 메시지 하나에 UTF-8 JSON 객체 하나를 담는다. �
 |---|---|
 | `yongol/manifest.yaml` | 프로젝트 이름, 버전, 생성 대상 |
 | `yongol/cli/features.yaml` | 기능과 작업 목록 |
-| `yongol/cli/api/opencli.yaml` | `pajeon serve`와 `pajeon check`의 명령 명세와 도움말 |
+| `yongol/cli/api/opencli.yaml` | `tongmun serve`와 `tongmun check`의 명령 명세와 도움말 |
 | `yongol/cli/services/message/Serve.md` | 중개 서버 실행 업무 |
 | `yongol/cli/services/policy/` | 접속·등록·발행·전달 정책 |
 | `yongol/cli/custom/pkg/broker/` | WebSocket과 PostgreSQL 입출력, 서버 시험 |
-| `go/pkg/pyeonjeon/` | 독립 Go SDK와 합성 서버 시험. 모듈 루트는 `go/`다. `session.go`는 공용 세션, `lock_*.go`는 운영체제별 파일 잠금 |
-| `yongol/cli/services/app/Check.md` | `pajeon check`의 업무 명세(Tangdown) |
+| `go/pkg/tongmun/` | 독립 Go SDK와 합성 서버 시험. 모듈 루트는 `go/`다. `session.go`는 공용 세션, `lock_*.go`는 운영체제별 파일 잠금 |
+| `yongol/cli/services/app/Check.md` | `tongmun check`의 업무 명세(Tangdown) |
 
 ## 라이선스
 
-편전의 서버 명세와 구현, Go SDK는 [MIT 라이선스](LICENSE)를 따른다. 의존성의 라이선스와 원문 위치는 [NOTICE](NOTICE)에 정리했다. 실행 파일을 배포할 때는 실제 빌드에 포함된 모듈의 고지도 함께 확인한다.
+통문의 서버 명세와 구현, Go SDK는 [MIT 라이선스](LICENSE)를 따른다. 의존성의 라이선스와 원문 위치는 [NOTICE](NOTICE)에 정리했다. 실행 파일을 배포할 때는 실제 빌드에 포함된 모듈의 고지도 함께 확인한다.

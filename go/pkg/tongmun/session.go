@@ -1,4 +1,4 @@
-package pyeonjeon
+package tongmun
 
 import (
 	"context"
@@ -19,14 +19,14 @@ import (
 	"unicode/utf8"
 )
 
-// 공용 세션이 읽는 환경변수는 이것뿐이다. 서버가 쓰는 PYEONJEON_URL은 읽지 않는다.
+// 공용 세션이 읽는 환경변수는 이것뿐이다. 서버가 쓰는 TONGMUN_URL은 읽지 않는다.
 const (
-	envClientURL       = "PYEONJEON_CLIENT_URL"
-	envClientInstance  = "PYEONJEON_CLIENT_INSTANCE"
-	envClientTokenFile = "PYEONJEON_CLIENT_TOKEN_FILE" // ws
-	envClientCAFile    = "PYEONJEON_CLIENT_CA_FILE"    // wss
-	envClientCertFile  = "PYEONJEON_CLIENT_CERT_FILE"  // wss
-	envClientKeyFile   = "PYEONJEON_CLIENT_KEY_FILE"   // wss
+	envClientURL       = "TONGMUN_CLIENT_URL"
+	envClientInstance  = "TONGMUN_CLIENT_INSTANCE"
+	envClientTokenFile = "TONGMUN_CLIENT_TOKEN_FILE" // ws
+	envClientCAFile    = "TONGMUN_CLIENT_CA_FILE"    // wss
+	envClientCertFile  = "TONGMUN_CLIENT_CERT_FILE"  // wss
+	envClientKeyFile   = "TONGMUN_CLIENT_KEY_FILE"   // wss
 )
 
 const (
@@ -44,12 +44,12 @@ const (
 
 // 세션의 오류에는 경로, 주소, 인스턴스, 파일 내용을 넣지 않는다.
 var (
-	errSessionName     = errors.New("편전 세션을 시작하지 않음: app과 operation은 영문자·숫자·._- 64자 이하의 고정 이름이어야 함")
-	errSessionInstance = errors.New("편전 세션을 시작하지 않음: 인스턴스 설정이 없거나 올바르지 않음")
-	errSessionCache    = errors.New("편전 세션을 시작하지 않음: 사용자 캐시에 잠금 파일을 준비하지 못함")
-	errSessionToken    = errors.New("편전 세션을 시작하지 않음: 토큰 파일을 읽지 못함")
-	errSessionCA       = errors.New("편전 세션을 시작하지 않음: 서버 CA 파일을 읽지 못함")
-	errSessionCert     = errors.New("편전 세션을 시작하지 않음: 클라이언트 인증서와 키 파일을 읽지 못함")
+	errSessionName     = errors.New("통문 세션을 시작하지 않음: app과 operation은 영문자·숫자·._- 64자 이하의 고정 이름이어야 함")
+	errSessionInstance = errors.New("통문 세션을 시작하지 않음: 인스턴스 설정이 없거나 올바르지 않음")
+	errSessionCache    = errors.New("통문 세션을 시작하지 않음: 사용자 캐시에 잠금 파일을 준비하지 못함")
+	errSessionToken    = errors.New("통문 세션을 시작하지 않음: 토큰 파일을 읽지 못함")
+	errSessionCA       = errors.New("통문 세션을 시작하지 않음: 서버 CA 파일을 읽지 못함")
+	errSessionCert     = errors.New("통문 세션을 시작하지 않음: 클라이언트 인증서와 키 파일을 읽지 못함")
 	errReportOutcome   = errors.New("보고를 버림: outcome은 success나 failure여야 함")
 	errReportCounts    = errors.New("보고를 버림: counts의 이름은 영문자·숫자·._- 64자 이하의 고정 이름이어야 함")
 	errReportEncode    = errors.New("보고를 버림: 보낼 수 있는 크기를 넘음")
@@ -65,7 +65,7 @@ type statePayload struct {
 	RequestID string           `json:"request_id,omitempty"`
 }
 
-// Session은 업무 한 번의 결과를 편전 서버에 알리는 공용 세션이다. PYEONJEON_CLIENT_URL을
+// Session은 업무 한 번의 결과를 통문 서버에 알리는 공용 세션이다. TONGMUN_CLIENT_URL을
 // 설정하지 않으면 아무 일도 하지 않는다. 접속과 보고는 모두 뒤에서 하며 실패해도 호출자의
 // 업무를 막지 않는다. 여러 고루틴에서 함께 쓸 수 있다.
 type Session struct {
@@ -88,7 +88,7 @@ type Session struct {
 	muted   bool // Close가 끝났다. warn을 더 부르지 않는다
 }
 
-// Start는 세션을 시작하고 바로 돌아온다. PYEONJEON_CLIENT_URL이 없으면 파일도 연결도 만들지
+// Start는 세션을 시작하고 바로 돌아온다. TONGMUN_CLIENT_URL이 없으면 파일도 연결도 만들지
 // 않는 비연결 세션을 돌려준다. 설정했으면 같은 계정에서 같은 인스턴스의 잠금을 먼저 잡은
 // 프로세스만 접속한다. warn은 nil이어도 되고, 뒤에서 일어난 실패를 다른 고루틴에서 알린다.
 // ctx가 끝나면 세션도 끝난다.
@@ -195,7 +195,7 @@ func (s *Session) run(ctx context.Context, rawURL string) {
 	defer s.cancel()
 
 	if err := checkURL(rawURL); err != nil {
-		s.alert(fmt.Errorf("편전 세션을 시작하지 않음: %w", err))
+		s.alert(fmt.Errorf("통문 세션을 시작하지 않음: %w", err))
 		return
 	}
 	instance := os.Getenv(envClientInstance)
@@ -222,7 +222,7 @@ func (s *Session) run(ctx context.Context, rawURL string) {
 	c, err := Connect(ctx, cfg)
 	if err != nil {
 		if ctx.Err() == nil {
-			s.alert(fmt.Errorf("편전 세션 연결 실패: %w", err))
+			s.alert(fmt.Errorf("통문 세션 연결 실패: %w", err))
 		}
 		return
 	}
@@ -243,7 +243,7 @@ func (s *Session) run(ctx context.Context, rawURL string) {
 	select {
 	case <-c.done:
 		if ctx.Err() == nil {
-			s.alert(fmt.Errorf("편전 세션 중단: %w", c.err))
+			s.alert(fmt.Errorf("통문 세션 중단: %w", c.err))
 		}
 	default:
 	}
@@ -329,7 +329,7 @@ func (s *Session) usable(ctx context.Context, c *Client, err error) bool {
 		return false
 	default:
 	}
-	s.alert(fmt.Errorf("편전 세션: %w", err))
+	s.alert(fmt.Errorf("통문 세션: %w", err))
 	return true
 }
 
@@ -417,7 +417,7 @@ func acquireLock(instance string) (*os.File, error) {
 	if err != nil {
 		return nil, errSessionCache
 	}
-	dir = filepath.Join(dir, "pyeonjeon")
+	dir = filepath.Join(dir, "tongmun")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, errSessionCache
 	}
