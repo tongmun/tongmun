@@ -29,11 +29,7 @@ import (
 
 // program은 생성된 서버를 한 번 빌드한다. -race로 돌리면 서버도 그렇게 빌드한다.
 var program = sync.OnceValues(func() (string, error) {
-	dir, err := os.MkdirTemp("", "tongmun-bin")
-	if err != nil {
-		return "", err
-	}
-	path := filepath.Join(dir, "tongmun")
+	path := filepath.Join(scratch, "tongmun")
 	args := []string{"build", "-o", path}
 	if info, ok := debug.ReadBuildInfo(); ok && slices.Contains(info.Settings, debug.BuildSetting{Key: "-race", Value: "true"}) {
 		args = append(args, "-race")
