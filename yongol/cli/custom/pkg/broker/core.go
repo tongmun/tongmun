@@ -136,6 +136,7 @@ func candidates(ctx context.Context, tx pgx.Tx, c tangine.Context, acl approval,
 		JOIN tongmun.registrations r ON r.instance = d.instance
 		WHERE d.instance = $1 AND d.acked_at IS NULL AND (d.pending OR NOT $3)
 		  AND m.topic = ANY (r.subscribe) AND m.topic = ANY ($2::text[])
+		  AND (m.reply_publisher IS NULL OR m.reply_publisher = $1)
 		  AND ($4 = '' OR m.reply_publisher = $1 AND m.reply_id = $4)
 		ORDER BY m.seq
 		LIMIT $5`, instance, acl.subscribe, want.pending, want.replyTo, want.limit)
@@ -164,6 +165,8 @@ func candidates(ctx context.Context, tx pgx.Tx, c tangine.Context, acl approval,
 			"subscribed":    subscribed,
 			"topic-allowed": slices.Contains(acl.subscribe, f.Topic),
 			"unacked":       unacked,
+			"reply":         f.ReplyTo != nil,
+			"requester":     f.ReplyTo != nil && f.ReplyTo.Publisher == instance,
 		})
 		if !holds(c, policy.CheckingBaedalHeoyong) {
 			break
@@ -252,11 +255,23 @@ func publish(ctx context.Context, tx pgx.Tx, c tangine.Context, acl approval, in
 			return frame{}, err
 		}
 	}
+	handler := false
+	if req.ReplyTo != nil {
+		// deliveries는 messages를 참조하므로 배달 기록이 있으면 요청도 있다.
+		if err := tx.QueryRow(ctx, `
+			SELECT EXISTS (SELECT 1 FROM tongmun.deliveries
+			WHERE instance = $1 AND publisher = $2 AND id = $3 AND delivered_at IS NOT NULL)`,
+			instance, req.ReplyTo.Publisher, req.ReplyTo.ID).Scan(&handler); err != nil {
+			return frame{}, err
+		}
+	}
 	c.Set("publication", facts{
 		"topic-registered": topicRegistered,
 		"topic-allowed":    slices.Contains(acl.publish, req.Topic),
 		"stored":           stored,
 		"same":             same,
+		"reply":            req.ReplyTo != nil,
+		"handler":          handler,
 	})
 
 	accepted := frame{Type: "accepted", Version: 1, Instance: instance, Publisher: req.Publisher, ID: req.ID}
@@ -269,6 +284,7 @@ func publish(ctx context.Context, tx pgx.Tx, c tangine.Context, acl approval, in
 			reason{"등록 전 요청", policy.CheckingDeungrokJeonYocheong},
 			reason{"등록 안 된 발행 주제", policy.CheckingDeungrokAnDoenBalhaengJuje},
 			reason{"허용 안 된 발행 주제", policy.CheckingHeoyongAnDoenBalhaengJuje},
+			reason{"답할 요청 없음", policy.CheckingDaphalYocheongEopeum},
 			reason{"발행 내용 충돌", policy.CheckingBalhaengNaeyongChungdol})
 	}
 	if req.ReplyTo != nil {
@@ -280,7 +296,7 @@ func publish(ctx context.Context, tx pgx.Tx, c tangine.Context, acl approval, in
 		req.Publisher, req.ID, req.Topic, req.OccurredAt, req.Subject, string(req.Payload), replyPublisher, replyID); err != nil {
 		return frame{}, err
 	}
-	targets, err := recipients(ctx, tx, req.Topic)
+	targets, err := recipients(ctx, tx, req.Topic, req.ReplyTo)
 	if err != nil {
 		return frame{}, err
 	}
@@ -295,7 +311,12 @@ func publish(ctx context.Context, tx pgx.Tx, c tangine.Context, acl approval, in
 	return accepted, nil
 }
 
-func recipients(ctx context.Context, tx pgx.Tx, topic string) ([]string, error) {
+// recipients는 새 발행의 전달 기록을 만들 인스턴스다. 답이면 요청한 인스턴스 하나만 따진다.
+func recipients(ctx context.Context, tx pgx.Tx, topic string, replyTo *ref) ([]string, error) {
+	requester := ""
+	if replyTo != nil {
+		requester = replyTo.Publisher
+	}
 	rows, err := tx.Query(ctx, `
 		SELECT r.instance,
 		       a.revoked_at IS NULL AND a.expires_at > clock_timestamp(),
@@ -303,7 +324,8 @@ func recipients(ctx context.Context, tx pgx.Tx, topic string) ([]string, error) 
 		       $1 = ANY (a.subscribe)
 		FROM tongmun.registrations r
 		JOIN tongmun.approvals a USING (instance)
-		ORDER BY r.instance`, topic)
+		WHERE $2 = '' OR r.instance = $2
+		ORDER BY r.instance`, topic, requester)
 	if err != nil {
 		return nil, err
 	}
@@ -316,7 +338,10 @@ func recipients(ctx context.Context, tx pgx.Tx, topic string) ([]string, error) 
 			return nil, err
 		}
 		c := tangine.NewContext()
-		c.Set("delivery", facts{"registered": valid, "subscribed": subscribed, "topic-allowed": allowed})
+		c.Set("delivery", facts{
+			"registered": valid, "subscribed": subscribed, "topic-allowed": allowed,
+			"reply": replyTo != nil, "requester": target == requester,
+		})
 		if holds(c, policy.CheckingJeondalGirokDaesang) {
 			targets = append(targets, target)
 		}
@@ -325,15 +350,19 @@ func recipients(ctx context.Context, tx pgx.Tx, topic string) ([]string, error) 
 }
 
 func acknowledge(ctx context.Context, tx pgx.Tx, c tangine.Context, instance string, req frame) (frame, error) {
-	var delivered, recorded bool
+	var delivered, recorded, reply, requester bool
 	err := tx.QueryRow(ctx, `
-		SELECT delivered_at IS NOT NULL, acked_at IS NOT NULL FROM tongmun.deliveries
-		WHERE instance = $1 AND publisher = $2 AND id = $3`, instance, req.Publisher, req.ID).
-		Scan(&delivered, &recorded)
+		SELECT d.delivered_at IS NOT NULL, d.acked_at IS NOT NULL,
+		       m.reply_publisher IS NOT NULL, m.reply_publisher IS NOT DISTINCT FROM d.instance
+		FROM tongmun.deliveries d
+		JOIN tongmun.messages m USING (publisher, id)
+		WHERE d.instance = $1 AND d.publisher = $2 AND d.id = $3`, instance, req.Publisher, req.ID).
+		Scan(&delivered, &recorded, &reply, &requester)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return frame{}, err
 	}
 	c.Set("ack", facts{"delivered": delivered, "recorded": recorded})
+	c.Set("delivery", facts{"reply": reply, "requester": requester})
 
 	acked := frame{Type: "acked", Version: 1, Publisher: req.Publisher, ID: req.ID}
 	if holds(c, policy.CheckingSusinHwakinBanbok) {
@@ -342,7 +371,8 @@ func acknowledge(ctx context.Context, tx pgx.Tx, c tangine.Context, instance str
 	if !holds(c, policy.CheckingCheotSusinHwakin) {
 		return reject(c,
 			reason{"등록 전 요청", policy.CheckingDeungrokJeonYocheong},
-			reason{"확인할 배달 없음", policy.CheckingHwakinhalBaedalEopeum})
+			reason{"확인할 배달 없음", policy.CheckingHwakinhalBaedalEopeum},
+			reason{"확인할 배달 없음", policy.CheckingNamuiDap})
 	}
 	if _, err := tx.Exec(ctx, `
 		UPDATE tongmun.deliveries SET acked_at = clock_timestamp(), pending = false

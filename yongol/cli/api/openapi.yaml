@@ -157,7 +157,7 @@ components:
           type: object
           additionalProperties: true
         reply_to:
-          description: 이 메시지가 어느 메시지에 대한 답인지 가리킨다. 답이 아니면 넣지 않는다. 통문은 표시만 싣고, 전달은 주제의 구독대로 한다.
+          description: 이 메시지가 어느 요청에 대한 답인지 가리킨다. 답이 아니면 넣지 않는다. 그 요청을 배달받은 이름만 답할 수 있고(아니면 403), 답은 요청한 이름만 받는다.
           $ref: '#/components/schemas/MessageRef'
     PendingDelivery:
       type: object

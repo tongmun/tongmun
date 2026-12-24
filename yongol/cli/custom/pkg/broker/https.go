@@ -34,6 +34,7 @@ var spoken = map[string]string{
 	"등록 전 요청":      "not_registered",
 	"등록 안 된 발행 주제": "topic_not_registered",
 	"허용 안 된 발행 주제": "topic_not_allowed",
+	"답할 요청 없음":     "reply_not_allowed",
 	"발행 내용 충돌":     "message_conflict",
 	"확인할 배달 없음":    "delivery_not_found",
 }
@@ -49,6 +50,7 @@ var refusals = map[string]struct {
 	"not_registered":       {403, "등록되지 않은 이름입니다"},
 	"topic_not_registered": {403, "이 이름으로 등록하지 않은 발행 주제입니다"},
 	"topic_not_allowed":    {403, "이 키에 허락되지 않은 주제입니다"},
+	"reply_not_allowed":    {403, "이 키가 받은 요청이 아니어서 답할 수 없습니다"},
 	"message_conflict":     {409, "같은 식별자로 다른 내용을 이미 발행했습니다"},
 	"delivery_not_found":   {404, "그런 배달이 없습니다"},
 	"unavailable":          {503, "잠시 처리할 수 없습니다"},

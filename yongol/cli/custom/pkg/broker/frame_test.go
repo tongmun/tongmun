@@ -265,6 +265,14 @@ func TestPolicy(t *testing.T) {
 		{"새 발행: 이미 저장", policy.CheckingSaeBalhaeng, set{"publication.stored": true}, false},
 		{"새 발행: 저장 사실 없음", policy.CheckingSaeBalhaeng, set{"publication.stored": nil}, false},
 
+		{"새 발행: 처리자의 답", policy.CheckingSaeBalhaeng, set{"publication.reply": true, "publication.handler": true}, true},
+		{"새 발행: 처리자 아닌 답", policy.CheckingSaeBalhaeng, set{"publication.reply": true}, false},
+		{"새 발행: 처리자 사실 없음", policy.CheckingSaeBalhaeng, set{"publication.reply": true, "publication.handler": nil}, false},
+		{"새 발행: 답인지 사실 없음", policy.CheckingSaeBalhaeng, set{"publication.reply": nil}, false},
+		{"답할 요청 없음: 일반 발행", policy.CheckingDaphalYocheongEopeum, nil, false},
+		{"답할 요청 없음: 처리자의 답", policy.CheckingDaphalYocheongEopeum, set{"publication.reply": true, "publication.handler": true}, false},
+		{"답할 요청 없음: 처리자 아닌 답", policy.CheckingDaphalYocheongEopeum, set{"publication.reply": true}, true},
+		{"발행 재전송: 처리자 아닌 답", policy.CheckingBalhaengJaejeonsong, set{"publication.stored": true, "publication.same": true, "publication.reply": true}, false},
 		{"발행 재전송: 같은 내용", policy.CheckingBalhaengJaejeonsong, set{"publication.stored": true, "publication.same": true}, true},
 		{"발행 재전송: 다른 내용", policy.CheckingBalhaengJaejeonsong, set{"publication.stored": true, "publication.same": false}, false},
 		{"발행 재전송: 저장 안 됨", policy.CheckingBalhaengJaejeonsong, set{"publication.same": true}, false},
@@ -278,7 +286,12 @@ func TestPolicy(t *testing.T) {
 		{"전달 기록: 등록 없음", policy.CheckingJeondalGirokDaesang, set{"delivery.registered": false}, false},
 		{"전달 기록: 구독 없음", policy.CheckingJeondalGirokDaesang, set{"delivery.subscribed": false}, false},
 		{"전달 기록: 권한 없음", policy.CheckingJeondalGirokDaesang, set{"delivery.topic-allowed": false}, false},
+		{"전달 기록: 요청자의 답", policy.CheckingJeondalGirokDaesang, set{"delivery.reply": true, "delivery.requester": true}, true},
+		{"전달 기록: 남의 답", policy.CheckingJeondalGirokDaesang, set{"delivery.reply": true}, false},
+		{"전달 기록: 답인지 사실 없음", policy.CheckingJeondalGirokDaesang, set{"delivery.reply": nil}, false},
 
+		{"배달: 남의 답", policy.CheckingBaedalHeoyong, set{"delivery.reply": true}, false},
+		{"배달: 요청자의 답", policy.CheckingBaedalHeoyong, set{"delivery.reply": true, "delivery.requester": true}, true},
 		{"배달: 정상", policy.CheckingBaedalHeoyong, nil, true},
 		{"배달: 인증 안 됨", policy.CheckingBaedalHeoyong, set{"connection.authenticated": false}, false},
 		{"배달: 등록 전", policy.CheckingBaedalHeoyong, set{"connection.registered": false}, false},
@@ -287,6 +300,9 @@ func TestPolicy(t *testing.T) {
 		{"배달: 이미 확인", policy.CheckingBaedalHeoyong, set{"delivery.unacked": false}, false},
 
 		{"첫 확인: 정상", policy.CheckingCheotSusinHwakin, set{"message.type": "ack", "message.own": nil}, true},
+		{"첫 확인: 남의 답", policy.CheckingCheotSusinHwakin, set{"message.type": "ack", "delivery.reply": true}, false},
+		{"확인 반복: 남의 답", policy.CheckingSusinHwakinBanbok, set{"message.type": "ack", "ack.recorded": true, "delivery.reply": true}, false},
+		{"남의 답: 요청자 아님", policy.CheckingNamuiDap, set{"delivery.reply": true}, true},
 		{"첫 확인: 등록 전", policy.CheckingCheotSusinHwakin, set{"message.type": "ack", "connection.registered": false}, false},
 		{"첫 확인: 보낸 배달 없음", policy.CheckingCheotSusinHwakin, set{"message.type": "ack", "ack.delivered": false}, false},
 		{"첫 확인: 이미 기록", policy.CheckingCheotSusinHwakin, set{"message.type": "ack", "ack.recorded": true}, false},
@@ -303,8 +319,8 @@ func TestPolicy(t *testing.T) {
 				"connection":   {"authenticated": true, "registered": true, "idle": true},
 				"message":      {"text": true, "size": 100, "json": true, "type": "publish", "version": 1, "fields": true, "own": true},
 				"registration": {"publish-allowed": true, "subscribe-allowed": true},
-				"publication":  {"topic-registered": true, "topic-allowed": true, "stored": false, "same": false},
-				"delivery":     {"registered": true, "subscribed": true, "topic-allowed": true, "unacked": true},
+				"publication":  {"topic-registered": true, "topic-allowed": true, "stored": false, "same": false, "reply": false, "handler": false},
+				"delivery":     {"registered": true, "subscribed": true, "topic-allowed": true, "unacked": true, "reply": false, "requester": false},
 				"ack":          {"delivered": true, "recorded": false},
 			}
 			for path, value := range tt.change {

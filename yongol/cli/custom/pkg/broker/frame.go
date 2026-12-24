@@ -28,7 +28,7 @@ type frame struct {
 	Code       string          `json:"code,omitempty"`
 }
 
-// ref는 메시지 하나를 가리킨다. reply_to는 이 메시지가 답하는 메시지다.
+// ref는 메시지 하나를 가리킨다. reply_to는 이 메시지가 답하는 요청이고, 답은 그 요청의 발행자만 받는다.
 type ref struct {
 	Publisher string `json:"publisher"`
 	ID        string `json:"id"`

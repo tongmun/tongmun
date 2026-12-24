@@ -271,7 +271,7 @@ func TestPublishOverHTTPS(t *testing.T) {
 	db := store(t)
 	key := grant(t, db, "ask", []string{"a"}, []string{})
 	reader := grant(t, db, "read", []string{}, []string{"a"})
-	first := message("1", "a", `{"n":18446744073709551616,"f":1.50,"h":"<&>","Key_a":1}`, `,"reply_to":{"publisher":"read","id":"q"}`)
+	first := message("1", "a", `{"n":18446744073709551616,"f":1.50,"h":"<&>","Key_a":1}`, "")
 	if got := want(t, opPublish, key, first, 200, ""); !reflect.DeepEqual(got, map[string]any{"status": "accepted", "publisher": "ask", "id": "1"}) {
 		t.Fatalf("%v", got)
 	}
@@ -281,10 +281,8 @@ func TestPublishOverHTTPS(t *testing.T) {
 		code       string
 	}{
 		{"같은 내용", first, 200, ""},
-		{"공백과 순서만 다름", message("1", "a", `{ "f":1.50, "n":18446744073709551616,"h":"<&>","Key_a":1}`, `,"reply_to":{"id":"q","publisher":"read"}`), 200, ""},
-		{"다른 payload", message("1", "a", `{}`, `,"reply_to":{"publisher":"read","id":"q"}`), 409, "message_conflict"},
-		{"reply_to 없음", strings.Replace(first, `,"reply_to":{"publisher":"read","id":"q"}`, "", 1), 409, "message_conflict"},
-		{"다른 reply_to", strings.Replace(first, `"id":"q"`, `"id":"r"`, 1), 409, "message_conflict"},
+		{"공백과 순서만 다름", message("1", "a", `{ "f":1.50, "n":18446744073709551616,"h":"<&>","Key_a":1}`, ""), 200, ""},
+		{"다른 payload", message("1", "a", `{}`, ""), 409, "message_conflict"},
 		{"허락 없는 주제", message("2", "b", `{}`, ""), 403, "topic_not_registered"},
 		{"모르는 필드", message("2", "a", `{}`, `,"publisher":"read"`), 400, "bad_request"},
 		{"중복 키", message("2", "a", `{"n":1,"n":2}`, ""), 400, "bad_request"},
@@ -303,7 +301,7 @@ func TestPublishOverHTTPS(t *testing.T) {
 	}
 	got := pull(t, reader, nil)
 	if len(got) != 1 || string(got[0].Payload) != `{"n":18446744073709551616,"f":1.50,"h":"<&>","Key_a":1}` ||
-		*got[0].ReplyTo != (ref{"read", "q"}) || got[0].Publisher != "ask" || got[0].OccurredAt != "2026-12-24T09:10:00.5+09:00" {
+		got[0].ReplyTo != nil || got[0].Publisher != "ask" || got[0].OccurredAt != "2026-12-24T09:10:00.5+09:00" {
 		t.Fatalf("%+v", got)
 	}
 	// 승인만 줄이고 등록은 그대로면 승인이 이긴다.
@@ -320,8 +318,9 @@ func TestDeliveriesAndAckOverHTTPS(t *testing.T) {
 	other := grant(t, db, "other", []string{}, []string{"r"})
 	want(t, opPublish, ask, message("q1", "q", `{}`, ""), 200, "")
 	want(t, opPublish, bot, message("r0", "r", `{}`, ""), 200, "")
+	pull(t, bot, nil)
 	want(t, opPublish, bot, message("r1", "r", `{}`, `,"reply_to":{"publisher":"ask","id":"q1"}`), 200, "")
-	want(t, opPublish, bot, message("r2", "r", `{}`, `,"reply_to":{"publisher":"other","id":"q1"}`), 200, "")
+	want(t, opPublish, bot, message("r2", "r", `{}`, ""), 200, "")
 
 	ids := func(key string, query map[string]any) (ids []string) {
 		for _, d := range pull(t, key, query) {
@@ -338,7 +337,7 @@ func TestDeliveriesAndAckOverHTTPS(t *testing.T) {
 	want(t, opAck, ask, `{"publisher":"bot","id":"r0"}`, 404, "delivery_not_found") // 아직 받지 않았다
 	check(ids(ask, nil), "r0")
 	check(ids(ask, map[string]any{"limit": int64(100)}), "r0", "r1", "r2")
-	check(ids(ask, map[string]any{"limit": int64(100), "reply-to-id": "q1"}), "r1") // 남의 q1에 대한 답은 빠진다
+	check(ids(ask, map[string]any{"limit": int64(100), "reply-to-id": "q1"}), "r1")
 	for range 2 {
 		if got := want(t, opAck, ask, `{"publisher":"bot","id":"r1"}`, 200, ""); got["status"] != "acked" || got["publisher"] != "bot" || got["id"] != "r1" {
 			t.Fatalf("%v", got)
@@ -346,7 +345,7 @@ func TestDeliveriesAndAckOverHTTPS(t *testing.T) {
 	}
 	check(ids(ask, map[string]any{"limit": int64(100)}), "r0", "r2")
 	check(ids(ask, map[string]any{"reply-to-id": "q1"}))
-	check(ids(other, map[string]any{"limit": int64(100)}), "r0", "r1", "r2")
+	check(ids(other, map[string]any{"limit": int64(100)}), "r0", "r2")
 	want(t, opAck, ask, `{"publisher":"bot","id":"none"}`, 404, "delivery_not_found")
 	want(t, opAck, bot, `{"publisher":"bot","id":"r0"}`, 404, "delivery_not_found")
 	want(t, opAck, ask, `{"publisher":"bot","id":"r0","x":1}`, 400, "bad_request")
@@ -491,6 +490,16 @@ func TestSetupUpgrades(t *testing.T) {
 		t.Fatalf("%+v %v", res, err)
 	}
 
+	// 올리기 전에 보낸 요청에도 답할 수 있고, 답은 요청자에게만 간다.
+	do(t, db, `INSERT INTO tongmun.approvals (instance, token_hash, expires_at, publish, subscribe) VALUES ('b', 'hb', 'infinity', '{t}', '{t}')`)
+	do(t, db, `INSERT INTO tongmun.registrations (instance, publish, subscribe) VALUES ('b', '{t}', '{t}')`)
+	reply := same
+	reply.ID, reply.ReplyTo = "2", &ref{"a", "1"}
+	if res, err := handle(t.Context(), db, "a", acred, true, reply); err != nil || res.Type != "accepted" {
+		t.Fatalf("%+v %v", res, err)
+	}
+	expect(t, holders(t, db, "a", "2"), "a")
+
 	// 올린 뒤에는 표를 바꿀 권한이 없는 역할로도 시작한다.
 	role := fmt.Sprintf("r%d", time.Now().UnixNano())
 	do(t, db, `CREATE ROLE `+role+` LOGIN; GRANT USAGE ON SCHEMA tongmun TO `+role+`; GRANT SELECT ON ALL TABLES IN SCHEMA tongmun TO `+role)
@@ -502,6 +511,206 @@ func TestSetupUpgrades(t *testing.T) {
 	if err := setup(t.Context(), limited); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func replyTo(publisher, id string) string {
+	return fmt.Sprintf(`,"reply_to":{"publisher":%q,"id":%q}`, publisher, id)
+}
+
+// holders는 메시지의 전달 기록을 가진 인스턴스다. 조회 결과가 아니라 표를 본다.
+func holders(t *testing.T, db *pgxpool.Pool, publisher, id string) string {
+	t.Helper()
+	return one[string](t, db, `SELECT COALESCE(string_agg(instance, ' ' ORDER BY instance), '') FROM tongmun.deliveries WHERE publisher = $1 AND id = $2`, publisher, id)
+}
+
+func expect(t *testing.T, got, want string) {
+	t.Helper()
+	if got != want {
+		t.Fatalf("%q, want %q", got, want)
+	}
+}
+
+// 답은 요청한 이름만 받는다. 같은 주제를 구독해도 다른 이름에는 전달 기록이 생기지 않는다.
+func TestReplyReachesRequesterOnly(t *testing.T) {
+	db := store(t)
+	ann := grant(t, db, "ann", []string{"ask"}, []string{"answer"})
+	bob := grant(t, db, "bob", []string{"ask"}, []string{"answer"})
+	worker := grant(t, db, "worker", []string{"answer"}, []string{"ask"})
+	idle := grant(t, db, "idle", []string{"answer"}, []string{"ask"})            // 배달만 만들어지고 아직 받아 가지 않은 처리자
+	stranger := grant(t, db, "stranger", []string{"answer"}, []string{"answer"}) // 요청을 배달받지 않는다
+	all := map[string]any{"limit": int64(100)}
+	refused := func(key, id, publisher, request string) {
+		t.Helper()
+		want(t, opPublish, key, message(id, "answer", `{}`, replyTo(publisher, request)), 403, "reply_not_allowed")
+	}
+
+	want(t, opPublish, ann, message("q", "ask", `{"n":1}`, ""), 200, "")
+	want(t, opPublish, bob, message("q", "ask", `{"n":2}`, ""), 200, "")
+	expect(t, holders(t, db, "ann", "q"), "idle worker")
+	refused(worker, "early", "ann", "q") // 아직 받아 가지 않았다
+	if len(pull(t, worker, all)) != 2 {
+		t.Fatal("요청 둘이 오지 않았습니다")
+	}
+	refused(idle, "x", "ann", "q")
+	refused(stranger, "x", "ann", "q")
+	refused(worker, "x", "ann", "none")
+	refused(worker, "x", "nobody", "q")
+	refused(worker, "x", "worker", "q")
+	want(t, opPublish, ann, message("x", "answer", `{}`, replyTo("ann", "q")), 403, "topic_not_registered")
+	want(t, opPublish, bob, message("x", "ask", `{}`, replyTo("ann", "q")), 403, "reply_not_allowed") // 남의 요청을 가리킨다
+	if n := one[int](t, db, `SELECT count(*) FROM tongmun.messages`); n != 2 {
+		t.Fatal("거절한 답이 저장됐습니다")
+	}
+
+	first := message("a1", "answer", `{}`, replyTo("ann", "q"))
+	for range 2 {
+		want(t, opPublish, worker, first, 200, "")
+		expect(t, holders(t, db, "worker", "a1"), "ann")
+	}
+	want(t, opPublish, worker, message("a2", "answer", `{}`, replyTo("bob", "q")), 200, "")
+	expect(t, holders(t, db, "worker", "a2"), "bob")
+	want(t, opPublish, worker, message("a1", "answer", `{}`, replyTo("bob", "q")), 409, "message_conflict")
+	want(t, opPublish, worker, message("a1", "answer", `{}`, ""), 409, "message_conflict")
+	want(t, opPublish, worker, message("event", "answer", `{}`, ""), 200, "") // 일반 이벤트는 그대로 퍼진다
+	expect(t, holders(t, db, "worker", "event"), "ann bob stranger")
+
+	for key, ids := range map[string]string{ann: "a1 event", bob: "a2 event", stranger: "event"} {
+		for range 2 { // 확인 전에는 다시 나온다
+			var got []string
+			for _, d := range pull(t, key, all) {
+				got = append(got, d.ID)
+			}
+			expect(t, strings.Join(got, " "), ids)
+		}
+	}
+	want(t, opAck, bob, `{"publisher":"worker","id":"a1"}`, 404, "delivery_not_found")
+	want(t, opAck, ann, `{"publisher":"worker","id":"a1"}`, 200, "")
+	want(t, opPublish, worker, first, 200, "")
+	expect(t, holders(t, db, "worker", "a1"), "ann")
+
+	// 답의 답은 앞의 답을 낸 이름에게만 간다.
+	do(t, db, `UPDATE tongmun.approvals SET publish = '{ask,answer}', subscribe = '{ask,answer}' WHERE instance IN ('ann', 'worker')`)
+	do(t, db, `UPDATE tongmun.registrations SET publish = '{ask,answer}', subscribe = '{ask,answer}' WHERE instance IN ('ann', 'worker')`)
+	want(t, opPublish, ann, message("a3", "answer", `{}`, replyTo("worker", "a1")), 200, "")
+	expect(t, holders(t, db, "ann", "a3"), "worker")
+	do(t, db, `UPDATE tongmun.approvals SET publish = '{answer}' WHERE instance = 'bob'`)
+	do(t, db, `UPDATE tongmun.registrations SET publish = '{answer}' WHERE instance = 'bob'`)
+	refused(bob, "x", "worker", "a1") // 남이 받은 답에는 답하지 못한다
+}
+
+// 요청자가 받을 수 없으면 답은 저장만 되고 전달 기록은 아무에게도 없다.
+func TestReplyToUnreachableRequester(t *testing.T) {
+	db := store(t)
+	ann := grant(t, db, "ann", []string{"ask"}, []string{"answer"})
+	worker := grant(t, db, "worker", []string{"answer"}, []string{"ask"})
+	grant(t, db, "other", []string{}, []string{"answer"})
+	want(t, opPublish, ann, message("q", "ask", `{}`, ""), 200, "")
+	pull(t, worker, nil)
+	for i, tt := range []struct{ name, spoil, restore string }{
+		{"철회", `UPDATE tongmun.approvals SET revoked_at = now() WHERE instance = 'ann'`, `UPDATE tongmun.approvals SET revoked_at = NULL WHERE instance = 'ann'`},
+		{"만료", `UPDATE tongmun.approvals SET expires_at = now() WHERE instance = 'ann'`, `UPDATE tongmun.approvals SET expires_at = 'infinity' WHERE instance = 'ann'`},
+		{"받을 권한 없음", `UPDATE tongmun.approvals SET subscribe = '{}' WHERE instance = 'ann'`, `UPDATE tongmun.approvals SET subscribe = '{answer}' WHERE instance = 'ann'`},
+		{"구독 없음", `UPDATE tongmun.registrations SET subscribe = '{}' WHERE instance = 'ann'`, `UPDATE tongmun.registrations SET subscribe = '{answer}' WHERE instance = 'ann'`},
+		{"등록 없음", `DELETE FROM tongmun.registrations WHERE instance = 'ann'`, `INSERT INTO tongmun.registrations (instance, publish, subscribe) VALUES ('ann', '{ask}', '{answer}')`},
+	} {
+		id := fmt.Sprint(i)
+		do(t, db, tt.spoil)
+		for range 2 {
+			want(t, opPublish, worker, message(id, "answer", `{}`, replyTo("ann", "q")), 200, "")
+		}
+		if got := holders(t, db, "worker", id); got != "" || one[int](t, db, `SELECT count(*) FROM tongmun.messages WHERE id = $1`, id) != 1 {
+			t.Fatalf("%s: 전달 기록 %q", tt.name, got)
+		}
+		do(t, db, tt.restore)
+	}
+}
+
+// 전달 기록이 잘못 생겨 있어도 남의 답은 어느 문으로도 나가지 않고 확인되지 않는다. 뒤의 배달도 막지 않는다.
+func TestStrayReplyIsNeverDelivered(t *testing.T) {
+	db := store(t)
+	ann := grant(t, db, "ann", []string{"ask"}, []string{"answer"})
+	worker := grant(t, db, "worker", []string{"answer"}, []string{"ask"})
+	stray := grant(t, db, "stray", []string{}, []string{"answer"})
+	token := strings.Repeat("y", 64)
+	do(t, db, `INSERT INTO tongmun.approvals (instance, token_hash, expires_at, publish, subscribe) VALUES ('wired', $1, 'infinity', '{}', '{answer}')`, digest([]byte(token)))
+	do(t, db, `INSERT INTO tongmun.registrations (instance, publish, subscribe) VALUES ('wired', '{}', '{answer}')`)
+	want(t, opPublish, ann, message("q", "ask", `{}`, ""), 200, "")
+	pull(t, worker, nil)
+	want(t, opPublish, worker, message("a", "answer", `{}`, replyTo("ann", "q")), 200, "")
+	do(t, db, `INSERT INTO tongmun.deliveries (instance, publisher, id, delivered_at) VALUES ('stray', 'worker', 'a', now()), ('wired', 'worker', 'a', now())`)
+	want(t, opPublish, worker, message("event", "answer", `{}`, ""), 200, "")
+
+	if got := pull(t, stray, map[string]any{"limit": int64(100)}); len(got) != 1 || got[0].ID != "event" {
+		t.Fatalf("%+v", got)
+	}
+	want(t, opAck, stray, `{"publisher":"worker","id":"a"}`, 404, "delivery_not_found")
+	do(t, db, `UPDATE tongmun.deliveries SET acked_at = now() WHERE instance = 'stray' AND id = 'a'`)
+	want(t, opAck, stray, `{"publisher":"worker","id":"a"}`, 404, "delivery_not_found")
+
+	wired := connect(t, db, token)
+	wired.send(`{"type":"register","version":1,"instance":"wired","publish":[],"subscribe":["answer"]}`)
+	wired.read(`{"type":"registered","version":1,"instance":"wired"}`)
+	wired.read(`{"type":"delivery","version":1,"publisher":"worker","id":"event","topic":"answer","occurred_at":"2026-12-24T09:10:00.5+09:00","subject":"s","payload":{}}`)
+	wired.send(`{"type":"ack","version":1,"publisher":"worker","id":"a"}`)
+	wired.read(`{"type":"error","version":1,"code":"확인할 배달 없음"}`)
+}
+
+// 요청자와 처리자가 모두 wss인 경우다. 요청자가 없는 동안 온 답은 다시 붙으면 받는다.
+func TestReplyOverWebSocket(t *testing.T) {
+	db := store(t)
+	names := []string{"ann", "bob", "worker"}
+	token := func(name string) string { return strings.Repeat(name[:1], 64) }
+	for _, name := range names {
+		publish, subscribe := "{ask}", "{answer}"
+		if name == "worker" {
+			publish, subscribe = subscribe, publish
+		}
+		do(t, db, `INSERT INTO tongmun.approvals (instance, token_hash, expires_at, publish, subscribe) VALUES ($1, $2, 'infinity', $3::text::text[], $4::text::text[])`, name, digest([]byte(token(name))), publish, subscribe)
+	}
+	open := func(name string) peer {
+		publish, subscribe := "ask", "answer"
+		if name == "worker" {
+			publish, subscribe = subscribe, publish
+		}
+		p := connect(t, db, token(name))
+		p.send(fmt.Sprintf(`{"type":"register","version":1,"instance":%q,"publish":[%q],"subscribe":[%q]}`, name, publish, subscribe))
+		p.read(fmt.Sprintf(`{"type":"registered","version":1,"instance":%q}`, name))
+		return p
+	}
+	ann, bob, worker := open("ann"), open("bob"), open("worker")
+	body := `"topic":"%s","occurred_at":"2026-12-24T09:10:00Z","subject":"s","payload":{}`
+	ann.send(`{"type":"publish","version":1,"publisher":"ann","id":"q",` + fmt.Sprintf(body, "ask") + `}`)
+	ann.read(`{"type":"accepted","version":1,"instance":"ann","publisher":"ann","id":"q"}`)
+	worker.read(`{"type":"delivery","version":1,"publisher":"ann","id":"q",` + fmt.Sprintf(body, "ask") + `}`)
+	ann.ws.CloseNow()
+	answer := `"version":1,"publisher":"worker","id":"a",` + fmt.Sprintf(body, "answer") + replyTo("ann", "q") + `}`
+	worker.send(`{"type":"publish",` + answer)
+	worker.read(`{"type":"accepted","version":1,"instance":"worker","publisher":"worker","id":"a"}`)
+	expect(t, holders(t, db, "worker", "a"), "ann")
+	for range 2 {
+		ann = open("ann")
+		ann.read(`{"type":"delivery",` + answer)
+		ann.ws.CloseNow()
+	}
+	ann = open("ann")
+	ann.read(`{"type":"delivery",` + answer)
+	ann.send(`{"type":"ack","version":1,"publisher":"worker","id":"a"}`)
+	ann.read(`{"type":"acked","version":1,"publisher":"worker","id":"a"}`)
+	time.Sleep(600 * time.Millisecond) // 배달이 있다면 다음 주기에 온다
+	bob.silent()
+	ann.silent()
+}
+
+func connect(t *testing.T, db *pgxpool.Pool, token string) peer {
+	t.Helper()
+	s := httptest.NewServer(&endpoint{db: db, live: map[string]*session{}})
+	t.Cleanup(s.Close)
+	ws, _, err := websocket.Dial(t.Context(), s.URL+"/ws", &websocket.DialOptions{HTTPHeader: http.Header{"Authorization": bearer(token)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ws.CloseNow() })
+	return peer{t, ws}
 }
 
 type peer struct {
@@ -580,6 +789,8 @@ func TestDoorsShareMessagesNotState(t *testing.T) {
 	bot.send(answer)
 	bot.read(`{"type":"accepted","version":1,"instance":"bot","publisher":"bot","id":"r1"}`)
 	bot.send(strings.Replace(answer, `"id":"q1"`, `"id":"q2"`, 1))
+	bot.read(`{"type":"error","version":1,"code":"답할 요청 없음"}`)
+	bot.send(strings.Replace(answer, `,"reply_to":{"publisher":"ask","id":"q1"}`, "", 1))
 	bot.read(`{"type":"error","version":1,"code":"발행 내용 충돌"}`)
 	if got := pull(t, ask, map[string]any{"wait": int64(5), "reply-to-id": "q1"}); len(got) != 1 || got[0].ID != "r1" {
 		t.Fatal(got)
