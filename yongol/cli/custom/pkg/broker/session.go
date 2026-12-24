@@ -28,8 +28,11 @@ const (
 	unauthenticated = "인증 안 됨"
 )
 
-// policyViolation은 WebSocket의 닫기 코드 1008이다.
-const policyViolation = 1008
+// WebSocket의 닫기 코드. 승인을 잃었거나 새 접속에 밀렸으면 1008, 저장소에 닿지 못해 알 수 없으면 1011이다.
+const (
+	policyViolation = 1008
+	internalError   = 1011
+)
 
 type session struct {
 	id, instance string
@@ -74,7 +77,7 @@ func begin(db *pgxpool.Pool, c async.Client) {
 	sessions.open[s.id], sessions.named[s.instance] = s, s
 	sessions.Unlock()
 	if old != nil {
-		old.close("같은 이름의 새 접속이 왔습니다")
+		old.close(policyViolation, "같은 이름의 새 접속이 왔습니다")
 		// 진행 중인 저장소 작업만 기다린다. 앞의 상대가 닫기에 답하지 않아도 새 접속은 늦어지지 않는다.
 		old.mu.Lock()
 		old.mu.Unlock()
@@ -96,9 +99,9 @@ func end(c async.Client) {
 	}
 }
 
-func (s *session) close(why string) {
+func (s *session) close(code int, why string) {
 	s.over.Store(true)
-	relay.Hub.Close(s.id, policyViolation, why)
+	relay.Hub.Close(s.id, code, why)
 }
 
 // alive는 접속할 때의 승인이 지금도 유효한지 본다. 아니면 연결을 닫는다.
@@ -110,7 +113,11 @@ func (s *session) alive() bool {
 	if err == nil && now == s.instance {
 		return true
 	}
-	s.close("승인을 확인할 수 없습니다")
+	if err != nil {
+		s.close(internalError, "승인을 확인하지 못했습니다")
+	} else {
+		s.close(policyViolation, "승인이 유효하지 않습니다")
+	}
 	return false
 }
 
@@ -192,14 +199,14 @@ func (s *session) deliver() {
 	defer cancel()
 	f, err := next(ctx, s.db, s.instance, s.credential)
 	if err != nil {
-		s.close("배달을 꺼내지 못했습니다")
+		s.close(internalError, "배달을 꺼내지 못했습니다")
 		return
 	}
 	if f.ID == "" || !s.alive() {
 		return
 	}
 	if sent, err := relay.Hub.Send(ctx, s.id, "Deliver", delivery(f)); err != nil || !sent {
-		s.close("배달을 보내지 못했습니다")
+		s.close(internalError, "배달을 보내지 못했습니다")
 		return
 	}
 	f.Payload = nil

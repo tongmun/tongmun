@@ -455,6 +455,23 @@ func TestOpenConnectionIsRechecked(t *testing.T) {
 	})
 }
 
+// 저장소에 닿지 못해 닫을 때는 승인을 잃은 것(1008)과 다른 부호를 쓴다. 토문은 다시 접속하면 된다.
+func TestStoreFailureIsNotRevocation(t *testing.T) {
+	db := store(t)
+	s := launch(t, db)
+	for _, table := range []string{"approvals", "deliveries"} {
+		p := s.connect(wire(t, db, "store-"+table, []string{}, []string{"store.none"}))
+		p.register("store-"+table, ``, `"store.none"`)
+		if _, err := db.Exec(t.Context(), `ALTER TABLE tongmun.`+table+` RENAME TO away`); err != nil {
+			t.Fatal(err)
+		}
+		p.closed(5*time.Second, websocket.StatusInternalError)
+		if _, err := db.Exec(t.Context(), `ALTER TABLE tongmun.away RENAME TO `+table); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestUpgradeIsRefused(t *testing.T) {
 	db := store(t)
 	server := launch(t, db)
