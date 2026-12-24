@@ -24,11 +24,20 @@ import (
 	"tongmun/internal/tangdown/cli/services/policy"
 )
 
+// maxStore는 두 문이 함께 쓰는 DB 연결의 수다. 기본값은 노드의 CPU 수라 파드의 상한과 상관없이 커진다.
+// 작업마다 잠깐 빌려 쓰고 돌려주므로 열린 연결의 수만큼 필요하지 않다.
+const maxStore = 8
+
 func database(ctx context.Context) (*pgxpool.Pool, error) {
 	if os.Getenv("PGDATABASE") == "" {
 		return nil, errors.New("PGDATABASE를 지정하세요")
 	}
-	pool, e := pgxpool.New(ctx, "")
+	config, e := pgxpool.ParseConfig("")
+	if e != nil {
+		return nil, errors.New("PostgreSQL 설정 오류")
+	}
+	config.MaxConns = maxStore
+	pool, e := pgxpool.NewWithConfig(ctx, config)
 	if e != nil {
 		return nil, errors.New("PostgreSQL 설정 오류")
 	}
