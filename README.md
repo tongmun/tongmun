@@ -64,9 +64,9 @@ export TONGMUN_CLIENT_CA=/run/tongmun/client-ca.pem
 
 서버의 수신 주소는 IP와 포트, `/ws` 경로를 지정한다. 예시의 루프백 주소는 같은 컴퓨터에서만 접근할 수 있다. 원격 접속을 받으려면 수신 IP를 바꾸고 클라이언트가 접속할 DNS 이름이나 IP가 서버 인증서의 SAN에 있는지 확인한다. 원격은 TLS 1.3 상호 인증을 사용한다. 서버는 전용 CA의 클라이언트 인증 체인과 승인한 URI SAN을 검사한다. WSS에서는 Bearer를 보내면 거부한다. 클라이언트도 서버 인증서의 신뢰 체인과 접속 대상 이름을 검증해야 한다. 실패해도 평문으로 재시도하지 않는다.
 
-`wss`로 띄우면 https 문도 8444에 함께 연다. 서버 인증서는 같은 것을 쓰고 클라이언트 인증서는 요구하지 않는다. **https 문은 `TONGMUN_URL`에 루프백 주소를 적어도 모든 주소에서 듣는다.** 막으려면 방화벽이나 NetworkPolicy를 쓴다.
+`wss`로 띄우면 https 문도 8444에 함께 연다. 서버 인증서는 같은 것을 쓰고 클라이언트 인증서는 요구하지 않는다. **https 문은 `TONGMUN_URL`에 루프백 주소를 적어도 모든 주소에서 듣는다.** 막으려면 방화벽을 쓴다. `k8s/tongmun/`의 기본값은 클러스터 안에서만 닿게 한다.
 
-**8444는 믿는 망에만 연다.** 생성된 서버는 키를 확인하기 전에 본문을 풀어 형식을 검증한다. 키 없이도 1 MiB 요청 여러 개를 동시에 보내면 `k8s/tongmun/`의 메모리 상한 128Mi를 넘어 서버가 죽을 수 있고, 그러면 wss도 함께 끊긴다. 용골이 고쳐질 때까지 인터넷에 바로 열지 않는다.
+**8444는 믿는 망에만 연다.** 생성된 서버는 키를 확인하기 전에 본문을 풀어 형식을 검증한다. 키 없이도 1 MiB 요청 여러 개를 동시에 보내면 `k8s/tongmun/`의 메모리 상한 128Mi를 넘어 서버가 죽을 수 있고, 그러면 wss도 함께 끊긴다. 용골이 고쳐질 때까지 인터넷에 바로 열지 않는다. Kubernetes에서는 [따로 켜야](#https-문을-밖으로-열기) 밖에서 닿는다.
 
 https 문의 로그인 설정은 다음 여섯이다. **모두 넣거나 모두 비운다.** 모두 비우면 로그인만 닫힌다(503). wss와 이미 발급한 키는 그대로 쓸 수 있다. 일부만 넣으면 서버가 시작하지 않는다. 허용 전자우편만 비면 시작은 하지만 로그인은 닫힌다.
 
@@ -90,27 +90,19 @@ https 문의 로그인 설정은 다음 여섯이다. **모두 넣거나 모두 
 |---|---|
 | `Dockerfile` | 서버 이미지. 미리 빌드한 정적 실행 파일을 담고 루트가 아닌 사용자(65532)로 돈다 |
 | `k8s/postgres/` | 토문들이 함께 쓰는 PostgreSQL. 올리는 법과 토문별 데이터베이스·계정 만드는 법은 [k8s/postgres/README.md](k8s/postgres/README.md) |
-| `k8s/tongmun/` | 통문 서버. 네임스페이스 `tongmun`, Deployment, Service(NodePort: wss 30843, https 30845) |
-| `k8s/registry/` | 개발용 클러스터 안 이미지 저장소(`localhost:30500`). 바깥 저장소를 쓰면 필요 없다 |
+| `k8s/tongmun/` | 통문 서버. 네임스페이스 `tongmun`, Deployment, Service `tongmun`(wss, NodePort 30843)과 `tongmun-https`(https, 클러스터 안에서만), NetworkPolicy |
+| `k8s/tongmun-https/` | 위에 https 문의 바깥 길(NodePort 30845)을 더한 덧판. [알고 켤 때만](#https-문을-밖으로-열기) `k8s/tongmun` 대신 올린다 |
+| `k8s/registry/` | 개발용 클러스터 안 이미지 저장소(`localhost:30500`). 바깥 저장소를 쓰면 필요 없다. **노드에 닿는 누구나 인증 없이 올리고 받을 수 있다** |
 
-1. 이미지를 만들어 클러스터가 받을 수 있는 저장소에 올린다. 다른 저장소를 쓰면 `k8s/tongmun/kustomization.yaml`의 `images`를 고친다.
-
-```sh
-yongl gen yongol artifacts
-(cd artifacts/backend && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o tongmun ./cmd/tongmun)
-kubectl apply -f k8s/registry/registry.yaml
-docker build -t localhost:30500/tongmun:0.1.1 .
-docker push localhost:30500/tongmun:0.1.1
-```
-
+1. [이미지를 만들어 올리고 고정한다](#이미지-만들기와-고정).
 2. [k8s/postgres/README.md](k8s/postgres/README.md)대로 PostgreSQL을 올리고, `kubectl apply -f k8s/tongmun/namespace.yaml` 뒤에 통문의 데이터베이스·계정·Secret `tongmun-db`를 만든다.
-3. 서버 인증서와 토문 인증서용 CA를 준비해 Secret `tongmun-tls`에 넣는다. 서버 인증서의 SAN에는 토문이 접속할 이름과 IP(클러스터 안은 `tongmun.tongmun.svc`, 밖은 노드 주소)가 있어야 한다. CA의 개인 키는 이 Secret에 넣지 않는다.
+3. 서버 인증서와 토문 인증서용 CA를 준비해 Secret `tongmun-tls`에 넣는다. 서버 인증서의 SAN에는 토문이 접속할 이름과 IP(클러스터 안은 wss가 `tongmun.tongmun.svc`, https가 `tongmun-https.tongmun.svc`, 밖은 노드 주소)가 있어야 한다. CA의 개인 키는 이 Secret에 넣지 않는다.
 
 ```sh
 kubectl -n tongmun create secret generic tongmun-tls --from-file=tls.crt=server.crt --from-file=tls.key=server.key --from-file=client-ca.crt=client-ca.crt
 ```
 
-4. https 문의 로그인을 쓰려면 위 여섯 환경변수를 Secret `tongmun-login`에 넣는다. 열쇠 이름은 환경변수 이름과 같다. 값은 명령행에 적지 않고 접근을 제한한 파일(`이름=값` 줄)로 넘긴다. `TONGMUN_OIDC_REDIRECT_URL`은 밖에서 여는 주소이므로 NodePort로 열면 `https://<이름>:30845/v1/login`이다. 이 Secret이 없으면 로그인만 닫힌 채 뜬다. 나중에 만들었으면 `kubectl -n tongmun rollout restart deployment/tongmun`을 한다.
+4. https 문의 로그인을 쓰려면 위 여섯 환경변수를 Secret `tongmun-login`에 넣는다. 열쇠 이름은 환경변수 이름과 같다. 값은 명령행에 적지 않고 접근을 제한한 파일(`이름=값` 줄)로 넘긴다. `TONGMUN_OIDC_REDIRECT_URL`은 사람이 브라우저로 여는 주소다. [밖으로 열면](#https-문을-밖으로-열기) `https://<이름>:30845/v1/login`이다. 이 Secret이 없으면 로그인만 닫힌 채 뜬다. 일부만 넣으면 새 파드가 뜨지 않고 옛 파드가 계속 돈다. 나중에 만들었으면 `kubectl -n tongmun rollout restart deployment/tongmun`을 한다.
 
 ```sh
 kubectl -n tongmun create secret generic tongmun-login --from-env-file=login.env
@@ -119,6 +111,7 @@ kubectl -n tongmun create secret generic tongmun-login --from-env-file=login.env
 5. 서버를 올린다. 첫 실행 때 `tongmun` 스키마를 만든다.
 
 ```sh
+kubectl diff -k k8s/tongmun
 kubectl apply -k k8s/tongmun
 kubectl -n tongmun rollout status deployment/tongmun
 ```
@@ -129,7 +122,71 @@ kubectl -n tongmun rollout status deployment/tongmun
 kubectl -n postgres exec -it postgres-0 -- psql -U postgres -d tongmun
 ```
 
-파드 안에서는 루프백이 아니므로 평문 `ws`를 쓸 수 없고 `wss` 상호 TLS만 쓴다. 클러스터 안의 토문은 `wss://tongmun.tongmun.svc:8443/ws`로, 밖의 토문은 `wss://<노드 주소>:30843/ws`로 접속한다. https 문은 안에서 `https://tongmun.tongmun.svc:8444`, 밖에서 `https://<이름>:30845`다. 생사 확인은 포트가 열렸는지만 본다(TCP). 서버에 상태 확인용 접점이 없기 때문이다.
+파드 안에서는 루프백이 아니므로 평문 `ws`를 쓸 수 없고 `wss` 상호 TLS만 쓴다. 클러스터 안의 토문은 `wss://tongmun.tongmun.svc:8443/ws`로, 밖의 토문은 `wss://<노드 주소>:30843/ws`로 접속한다. https 문은 안에서 `https://tongmun-https.tongmun.svc:8444`다. 생사 확인은 wss 포트가 열렸는지만 본다(TCP). 서버에 상태 확인용 접점이 없기 때문이다.
+
+파드는 하나만 둔다. "새 접속이 옛 접속을 닫는다"와 https의 횟수 제한은 서버 프로세스마다 따로 돈다.
+
+#### 이미지 만들기와 고정
+
+**이미지는 이름표(태그)가 아니라 다이제스트로 고정한다.** 같은 이름표로 다시 올리면 매니페스트가 그대로라 `apply`를 해도 파드가 바뀌지 않고, 파드가 다시 떠도 노드에 남은 옛 이미지를 쓴다. 다이제스트는 내용이 바뀌면 달라지므로 `apply`가 반드시 새 이미지를 띄우고, 누가 이름표를 덮어써도 도는 이미지는 바뀌지 않는다.
+
+1. 커밋한 상태에서 만들고, 커밋을 이름표로 붙여 올린다. 이름표는 저장소에서 찾아보는 데만 쓴다. 이미 쓴 이름표(`0.1.1` 등)는 덮어쓰지 않는다.
+
+```sh
+yongl gen yongol artifacts
+(cd artifacts/backend && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o tongmun ./cmd/tongmun)
+kubectl apply -f k8s/registry/registry.yaml
+kubectl -n registry rollout status deployment/registry
+tag=$(git rev-parse --short=12 HEAD)
+docker build -t "localhost:30500/tongmun:$tag" .
+docker push "localhost:30500/tongmun:$tag"
+```
+
+2. `docker push`의 마지막 줄에 나온 `digest: sha256:…`를 `k8s/tongmun/kustomization.yaml`에 적는다. `newTag` 줄을 바꾼다. 다른 저장소를 쓰면 `newName`도 바꾼다.
+
+```yaml
+images:
+  - name: tongmun
+    newName: localhost:30500/tongmun
+    digest: sha256:<push가 알려 준 64자>
+```
+
+이 줄이 무엇을 띄웠는지의 기록이다. 운영자의 저장소에 커밋해 둔다. **바꾸지 않고 올리면 새로 만든 이미지가 아니라 `0.1.1`이 뜬다.**
+
+3. `kubectl diff -k k8s/tongmun`에 `image:` 줄이 새 다이제스트로 나오는지 보고 올린다. 올린 뒤에는 도는 파드의 이미지를 확인한다.
+
+```sh
+kubectl -n tongmun get pods -l app.kubernetes.io/name=tongmun -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.spec.containers[0].image}{"\t"}{.status.containerStatuses[0].ready}{"\n"}{end}'
+```
+
+매니페스트의 `imagePullPolicy`는 `IfNotPresent`다. `Always`는 파드가 다시 뜰 때 이름표가 가리키는 새 이미지를 받게 할 뿐, `apply`가 파드를 바꾸게 하지는 못한다. 이미지 저장소가 꺼져 있으면 파드가 다시 뜨지도 못한다. 다이제스트로 고정하면 노드에 있는 이미지와 내용이 같으므로 필요 없다.
+
+**되돌리기.** 바로 되돌리려면 `rollout undo`를 쓴다. 이것은 클러스터만 되돌린다. 이어서 `kustomization.yaml`의 `digest`를 앞 값으로 되돌려 `apply`해야 다음 `apply` 때 새 판이 다시 뜨지 않는다. 앞 이미지는 노드나 이미지 저장소에 남아 있어야 한다.
+
+```sh
+kubectl -n tongmun rollout undo deployment/tongmun
+kubectl -n tongmun rollout status deployment/tongmun
+```
+
+#### https 문을 밖으로 열기
+
+기본값으로는 https 문이 클러스터 안에서만 닿는다. **[8444의 경고](#중개-서버-실행)를 읽고, 닿을 수 있는 쪽을 모두 믿을 때만 연다.** NodePort는 노드의 모든 주소에서 열린다. 인터넷에서 닿는 노드면 방화벽으로 30845의 출발 주소를 먼저 좁힌다.
+
+내 컴퓨터에서만 쓰면 열지 않고 이어 쓴다. 서버 인증서의 SAN에 `localhost`나 `127.0.0.1`이 있어야 한다. 이 길로 온 요청은 출발 주소가 모두 `127.0.0.1`이다.
+
+```sh
+kubectl -n tongmun port-forward service/tongmun-https 8444:8444
+```
+
+| 할 일 | 명령 |
+|---|---|
+| 연다. 밖에서는 `https://<이름>:30845` | `kubectl apply -k k8s/tongmun-https` |
+| 닫는다 | `kubectl apply -k k8s/tongmun` |
+
+- 덧판은 `k8s/tongmun`을 통째로 품는다. 이미지 고정은 `k8s/tongmun/kustomization.yaml` 한 곳에만 적는다. 열어 둔 채 새 판을 올릴 때도 덧판을 올린다. `k8s/tongmun`을 올리면 닫힌다. wss 30843은 어느 쪽이든 그대로다.
+- **NetworkPolicy는 네트워크 플러그인이 지원할 때만 듣는다.** 지원하지 않으면 오류 없이 무시된다. k3s는 기본으로 지원하고, EKS의 VPC CNI는 켜야 한다. 막히는지는 클러스터 밖에서 파드 주소의 8444에 접속해 확인한다. 정책이 무시돼도 기본값에서는 Service가 노드의 포트를 열지 않는다. 다만 파드 주소가 바깥 망에서 보이는 클러스터(EKS의 VPC 등)에서는 그 망에서 8444에 바로 닿으므로 보안 그룹으로 막는다.
+- **횟수 제한은 출발 주소마다 센다.** 덧판은 `externalTrafficPolicy: Local`로 출발 주소를 지킨다. `Cluster`면 밖에서 온 요청이 모두 노드의 주소로 보여, 한 사람이 제한을 채우면 모두가 429를 받는다. 대신 `Local`은 통문 파드가 도는 노드의 주소로만 들어온다. 노드가 여럿이면 부하 분산기를 앞에 둔다. 통문 파드와 같은 노드에서 건 접속은 `Local`이어도 노드의 주소로 보일 수 있다.
+- 클라우드에서는 덧판의 `type`을 `LoadBalancer`로 바꾸고 `nodePort`를 지운다. `loadBalancerSourceRanges`로 출발 주소를 좁히고, TCP를 그대로 넘기며 출발 주소를 지키는 부하 분산기(NLB 등)를 쓴다. HTTP를 푸는 프록시(Ingress, ALB)를 앞에 두면 모든 요청이 프록시의 주소로 보인다. 통문은 `127.0.0.1`에서 온 `X-Forwarded-For`만 믿는다.
 
 ### 승인과 철회
 
@@ -194,9 +251,34 @@ COMMIT;
 
 ### 0.1.1에서 올리기
 
-1. DB를 백업한다.
-2. 새 판을 처음 띄울 때는 표의 소유자 역할로 띄운다. 로그인의 표 넷과 `approvals`·`messages`의 새 열, 색인을 더한다. 있던 행은 그대로다.
-3. 일반 실행 역할을 따로 쓰면 위 표대로 권한을 더하고 그 역할로 다시 띄운다.
+세 토문을 함께 올릴 때의 순서는 **통문 → [PushMan](https://github.com/tongmun/pushman) → [MDMan](https://github.com/tongmun/mdman)**이다. 새 통문은 옛 토문의 wss 접속을 그대로 받고, MDMan은 PushMan의 저장소에 푸시하기 때문이다. 하나를 올리고 확인한 뒤 다음으로 간다.
+
+1. DB를 백업한다. 파일에는 메시지 원문과 키의 해시가 들어 있으므로 접근을 제한한다.
+
+```sh
+(umask 077; kubectl -n postgres exec postgres-0 -- pg_dump -U postgres -Fc tongmun > tongmun-0.1.1.dump)
+```
+
+2. 승인 행을 본다. 있던 토문의 승인은 고칠 것이 없다. 이 판은 wss의 등록 주제를 늘리지 않는다. 토문의 새 판이 주제를 늘리면 그 토문을 올리기 전에 승인을 고친다. 승인 행을 고치면 그 토문의 열린 연결이 끊긴다.
+3. DB 권한을 본다. 새 판을 처음 띄울 때는 표의 소유자 역할이어야 한다. 로그인의 표 넷과 `approvals`·`messages`의 새 열, 색인을 더한다. 있던 행은 그대로다. `k8s/postgres/README.md`대로 만든 계정은 자기 데이터베이스의 소유자이므로 할 일이 없다. 일반 실행 역할을 따로 쓰면 소유자로 한 번 띄운 뒤 [위 표](#승인과-철회)대로 권한을 더하고 그 역할로 다시 띄운다.
+4. 되돌릴 때 쓸 지금 이미지의 다이제스트를 적어 둔다.
+
+```sh
+kubectl -n tongmun get pods -l app.kubernetes.io/name=tongmun -o jsonpath='{.items[*].status.containerStatuses[0].imageID}{"\n"}'
+```
+
+5. [이미지를 만들어 고정하고](#이미지-만들기와-고정) `kubectl diff -k k8s/tongmun`을 본 뒤 올린다. 이미 도는 클러스터에서 바뀌는 것은 다음과 같다.
+
+| 대상 | 바뀌는 것 |
+|---|---|
+| Service `tongmun` | 0.1.1에서 올리면 그대로다. 30843으로 붙던 토문은 주소도 인증서도 바꾸지 않는다. 앞서 https 포트(30845)를 더해 둔 클러스터라면 그 포트만 없어진다 |
+| Service `tongmun-https`, NetworkPolicy `tongmun` | 새로 생긴다. 30845는 열리지 않는다 |
+| Deployment `tongmun` | 파드를 새로 띄운다. 새 파드가 준비된 뒤 옛 파드를 내리므로, 새 파드가 뜨지 못하면 옛 파드가 계속 돈다. 옛 파드가 내려갈 때 열린 연결은 한 번 끊긴다 |
+| Secret | 바뀌지 않는다. `tongmun-login`은 없어도 뜬다 |
+
+https 문을 클러스터 안에서 쓰려면 서버 인증서의 SAN에 `tongmun-https.tongmun.svc`를 더해 다시 발급하고 `kubectl -n tongmun rollout restart deployment/tongmun`을 한다.
+
+6. 문제가 있으면 [되돌린다](#이미지-만들기와-고정). 처음 고정하는 것이면 4에서 적은 다이제스트를 `digest`에 적는다. **DB는 되돌리지 않는다.** 0.1.1은 더해진 표와 열을 쓰지 않고 그대로 돈다. 백업을 되살리면 그 사이의 메시지를 잃는다. 0.1.1에서는 https 문과 키가 듣지 않고, 새 판에서 접수한 답은 요청한 쪽에 `reply_to` 없이 배달된다.
 
 ### 기존 MsgMan에서 이전
 
