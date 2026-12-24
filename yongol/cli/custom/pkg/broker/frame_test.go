@@ -42,8 +42,11 @@ func TestParseAccepts(t *testing.T) {
 	}
 }
 
-func TestParseRejectsNonObject(t *testing.T) {
-	tests := []struct{ name, data string }{
+type badFrame struct{ name, data string }
+
+// badJSON과 badFields는 서버 시험(TestInvalidFramesKeepConnection)도 쓴다.
+func badJSON() []badFrame {
+	return []badFrame{
 		{"empty", ``},
 		{"truncated", `{"type":"ack"`},
 		{"null", `null`},
@@ -57,7 +60,10 @@ func TestParseRejectsNonObject(t *testing.T) {
 		{"duplicate key in payload", strings.Replace(publishJSON, `{"n":1}`, `{"a":[{"n":1,"n":2}]}`, 1)},
 		{"too deep", strings.Replace(publishJSON, `{"n":1}`, `{"n":`+strings.Repeat("[", 200)+strings.Repeat("]", 200)+`}`, 1)},
 	}
-	for _, tt := range tests {
+}
+
+func TestParseRejectsNonObject(t *testing.T) {
+	for _, tt := range badJSON() {
 		t.Run(tt.name, func(t *testing.T) {
 			if _, object, fields := parse([]byte(tt.data)); object || fields {
 				t.Fatalf("object=%v fields=%v, want false false", object, fields)
@@ -66,7 +72,7 @@ func TestParseRejectsNonObject(t *testing.T) {
 	}
 }
 
-func TestParseRejectsFields(t *testing.T) {
+func badFields(t *testing.T) (frames []badFrame) {
 	tests := []struct{ name, base, old, new string }{
 		{"missing type", ackJSON, `"type":"ack",`, ``},
 		{"missing version", ackJSON, `"version":1,`, ``},
@@ -106,12 +112,19 @@ func TestParseRejectsFields(t *testing.T) {
 		{"publish with invalid date", publishJSON, `2026-12-24`, `2026-13-24`},
 	}
 	for _, tt := range tests {
+		data := strings.Replace(tt.base, tt.old, tt.new, 1)
+		if data == tt.base {
+			t.Fatal(tt.name, "test input was not changed")
+		}
+		frames = append(frames, badFrame{tt.name, data})
+	}
+	return frames
+}
+
+func TestParseRejectsFields(t *testing.T) {
+	for _, tt := range badFields(t) {
 		t.Run(tt.name, func(t *testing.T) {
-			data := strings.Replace(tt.base, tt.old, tt.new, 1)
-			if data == tt.base {
-				t.Fatal("test input was not changed")
-			}
-			if _, object, fields := parse([]byte(data)); !object || fields {
+			if _, object, fields := parse([]byte(tt.data)); !object || fields {
 				t.Fatalf("object=%v fields=%v, want true false", object, fields)
 			}
 		})

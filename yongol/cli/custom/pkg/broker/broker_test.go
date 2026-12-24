@@ -17,7 +17,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/coder/websocket"
 	"github.com/gin-gonic/gin"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -676,7 +675,7 @@ func TestStrayReplyIsNeverDelivered(t *testing.T) {
 	do(t, db, `UPDATE tongmun.deliveries SET acked_at = now() WHERE instance = 'stray' AND id = 'a'`)
 	want(t, opAck, stray, `{"publisher":"worker","id":"a"}`, 404, "delivery_not_found")
 
-	wired := connect(t, db, token)
+	wired := launch(t, db).connect(token)
 	wired.send(`{"type":"register","version":1,"instance":"wired","publish":[],"subscribe":["answer"]}`)
 	wired.read(`{"type":"registered","version":1,"instance":"wired"}`)
 	wired.read(`{"type":"delivery","version":1,"publisher":"worker","id":"event","topic":"answer","occurred_at":"2026-12-24T09:10:00.5+09:00","subject":"s","payload":{}}`)
@@ -696,12 +695,13 @@ func TestReplyOverWebSocket(t *testing.T) {
 		}
 		do(t, db, `INSERT INTO tongmun.approvals (instance, token_hash, expires_at, publish, subscribe) VALUES ($1, $2, 'infinity', $3::text::text[], $4::text::text[])`, name, digest([]byte(token(name))), publish, subscribe)
 	}
+	server := launch(t, db)
 	open := func(name string) peer {
 		publish, subscribe := "ask", "answer"
 		if name == "worker" {
 			publish, subscribe = subscribe, publish
 		}
-		p := connect(t, db, token(name))
+		p := server.connect(token(name))
 		p.send(fmt.Sprintf(`{"type":"register","version":1,"instance":%q,"publish":[%q],"subscribe":[%q]}`, name, publish, subscribe))
 		p.read(fmt.Sprintf(`{"type":"registered","version":1,"instance":%q}`, name))
 		return p
@@ -730,61 +730,14 @@ func TestReplyOverWebSocket(t *testing.T) {
 	ann.silent()
 }
 
-func connect(t *testing.T, db *pgxpool.Pool, token string) peer {
-	t.Helper()
-	s := httptest.NewServer(&endpoint{db: db, live: map[string]*session{}})
-	t.Cleanup(s.Close)
-	ws, _, err := websocket.Dial(t.Context(), s.URL+"/ws", &websocket.DialOptions{HTTPHeader: http.Header{"Authorization": bearer(token)}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { ws.CloseNow() })
-	return peer{t, ws}
-}
-
-type peer struct {
-	t  *testing.T
-	ws *websocket.Conn
-}
-
-func (p peer) send(data string) {
-	p.t.Helper()
-	if err := p.ws.Write(p.t.Context(), websocket.MessageText, []byte(data)); err != nil {
-		p.t.Fatal(err)
-	}
-}
-
-func (p peer) read(want string) {
-	p.t.Helper()
-	ctx, cancel := context.WithTimeout(p.t.Context(), 5*time.Second)
-	defer cancel()
-	_, got, err := p.ws.Read(ctx)
-	if err != nil || string(got) != want {
-		p.t.Fatalf("%s %v, want %s", got, err, want)
-	}
-}
-
-func (p peer) silent() {
-	p.t.Helper()
-	p.send(`{"type":"ack","version":1,"publisher":"none","id":"none"}`)
-	p.read(`{"type":"error","version":1,"code":"확인할 배달 없음"}`)
-}
-
 // 같은 메시지가 두 문의 구독자에게 가고, 한쪽의 조회와 확인이 다른 쪽을 바꾸지 않는다.
 func TestDoorsShareMessagesNotState(t *testing.T) {
 	db := store(t)
 	ask := grant(t, db, "ask", []string{"q"}, []string{"q", "r"})
 	token := strings.Repeat("x", 64)
 	do(t, db, `INSERT INTO tongmun.approvals (instance, token_hash, expires_at, publish, subscribe) VALUES ('bot', $1, 'infinity', '{r}', '{q}')`, digest([]byte(token)))
-	s := httptest.NewServer(&endpoint{db: db, live: map[string]*session{}})
-	defer s.Close()
-	dial := func(token string) (peer, int) {
-		ws, res, err := websocket.Dial(t.Context(), s.URL+"/ws", &websocket.DialOptions{HTTPHeader: http.Header{"Authorization": bearer(token)}})
-		if err != nil && res == nil {
-			t.Fatal(err)
-		}
-		return peer{t, ws}, res.StatusCode
-	}
+	server := launch(t, db)
+	dial := func(token string) (peer, int) { return server.dial(token) }
 	if _, status := dial(ask); status != 401 {
 		t.Fatal("https 문의 키로 구독 연결이 열렸습니다:", status)
 	}

@@ -3,25 +3,24 @@ package broker
 import (
 	"context"
 	"crypto/sha256"
-	"crypto/tls"
 	"crypto/x509"
 	"encoding/hex"
 	"errors"
-	"io"
-	"log"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
-	"github.com/coder/websocket"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	tm "github.com/tangine/tangine/go/pkg/tangine"
+
+	"tongmun/internal/async"
+	relay "tongmun/internal/async/cli"
+	"tongmun/internal/serve"
 	"tongmun/internal/tangdown/cli/services/policy"
 )
 
@@ -43,16 +42,6 @@ func database(ctx context.Context) (*pgxpool.Pool, error) {
 }
 func digest(b []byte) string { h := sha256.Sum256(b); return hex.EncodeToString(h[:]) }
 
-type session struct {
-	ws   *websocket.Conn
-	done chan struct{}
-}
-type endpoint struct {
-	db   *pgxpool.Pool
-	mu   sync.Mutex
-	live map[string]*session
-}
-
 func listen(raw string) (addr string, secure bool, err error) {
 	u, e := url.Parse(raw)
 	if e != nil || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.Path != "/ws" || u.RawPath != "" || u.Port() == "" || net.ParseIP(u.Hostname()) == nil || (u.Scheme != "ws" && u.Scheme != "wss") {
@@ -64,75 +53,68 @@ func listen(raw string) (addr string, secure bool, err error) {
 	return u.Host, u.Scheme == "wss", nil
 }
 
-// running은 이 프로세스가 연 WebSocket 문이다. Open이 채우고 Wait가 끝을 기다린다.
-var running struct {
-	db    *pgxpool.Pool
-	ended chan error
-}
+// opening은 Open이 갖춘 저장소다. Close가 닫는다.
+var opening *pgxpool.Pool
 
-// Open은 저장소를 갖추고 WebSocket 문을 연 뒤 바로 돌아온다. https는 https 문도 열지를 알린다.
+// Open은 저장소를 갖추고, 생성된 서버가 듣기 시작하기 전에 듣는 주소와 연결의 승인·배달을 건다.
 // 루프백 평문에서는 서버 인증서가 없으므로 https 문을 열지 않는다.
-func Open(c tm.Context, b tm.Backing) error {
-	addr, secure, e := listen(os.Getenv("TONGMUN_URL"))
-	if e != nil {
-		return e
+func Open(c tm.Context, _ tm.Backing) error {
+	addr, secure, err := listen(os.Getenv("TONGMUN_URL"))
+	if err != nil {
+		return err
 	}
 	ctx := tm.GoContext(c)
-	s := &http.Server{Addr: addr, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 8192, ErrorLog: log.New(io.Discard, "", 0), BaseContext: func(net.Listener) context.Context { return ctx }}
-	if secure {
-		pem, e := os.ReadFile(os.Getenv("TONGMUN_CLIENT_CA"))
-		roots := x509.NewCertPool()
-		if e != nil || !roots.AppendCertsFromPEM(pem) {
-			return errors.New("클라이언트 CA를 확인하세요")
-		}
-		cert, e := tls.LoadX509KeyPair(os.Getenv("TONGMUN_TLS_CERT"), os.Getenv("TONGMUN_TLS_KEY"))
-		if e != nil {
-			return errStart
-		}
-		s.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{cert}, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: roots, NextProtos: []string{"http/1.1"}}
+	db, err := database(ctx)
+	if err != nil {
+		return err
 	}
-	db, e := database(ctx)
-	if e != nil {
-		return e
-	}
-	l, e := net.Listen("tcp", addr)
-	if e != nil {
-		db.Close()
-		return errStart
-	}
-	s.Handler = &endpoint{db: db, live: map[string]*session{}}
-	running.db, running.ended = db, make(chan error, 1)
-	go func() { <-ctx.Done(); s.Close() }()
-	go func() {
-		var e error
-		if secure {
-			e = s.ServeTLS(l, "", "")
+	opening = db
+	serve.OnListen(func(l *serve.Listener) error {
+		if l.Name == "ws" {
+			l.Addr, l.Plain = addr, !secure
 		} else {
-			e = s.Serve(l)
+			l.Closed = !secure
 		}
-		if errors.Is(e, http.ErrServerClosed) {
-			running.ended <- nil
-			return
+		return nil
+	})
+	relay.Hub.OnUpgrade(func(r *http.Request, client map[string]any) error { return approve(db, r, client) })
+	relay.Hub.OnOpen(func(c async.Client) { begin(db, c) })
+	relay.Hub.OnRefuse(refusal)
+	relay.Hub.OnAnswer(func(c async.Client, _ string, _ error) {
+		if s := find(c.ID); s != nil {
+			s.answered()
 		}
-		running.ended <- errors.New("WebSocket 문이 멈췄습니다")
-		// https 문은 종료 신호로만 끝난다. 한 문만 남은 채 돌지 않게 한다.
-		if p, e := os.FindProcess(os.Getpid()); e == nil && secure {
-			p.Signal(os.Interrupt)
-		}
-	}()
+	})
+	relay.Hub.OnClose(end)
 	if secure {
 		opened.Store(&door{db: db, closing: ctx.Done()})
 	}
-	return b.Set(c, "https", secure)
+	return nil
 }
 
-var errStart = errors.New("WebSocket 시작 실패. 주소와 TLS 설정을 확인하세요")
+// Close는 두 문이 모두 닫힌 뒤에 저장소를 닫는다.
+func Close(tm.Context, tm.Backing) error {
+	opening.Close()
+	return nil
+}
 
-// Wait는 WebSocket 문이 닫힐 때까지 기다린다.
-func Wait(tm.Context, tm.Backing) error {
-	e := <-running.ended
-	running.db.Close()
-	return e
+// approve는 연결을 열기 전에 누구인지 승인 목록과 대조한다. 찾은 이름과 신원 자료는 그 연결의 사실로 남는다.
+func approve(db *pgxpool.Pool, r *http.Request, client map[string]any) error {
+	if r.URL.RequestURI() != "/ws" || r.Header.Get("Origin") != "" {
+		return &async.Refusal{Status: 404, Code: "not_found", Message: "Not Found"}
+	}
+	unauthorized := &async.Refusal{Status: 401, Code: "unauthorized", Message: "Unauthorized"}
+	a, ok := credentials(r)
+	if !ok {
+		return unauthorized
+	}
+	id, err := a.identity(r.Context(), db)
+	if err != nil || id == "" {
+		return unauthorized
+	}
+	r.Header.Del("Authorization")
+	client["instance"], client["credential"] = id, a
+	return nil
 }
 
 type credential struct {
@@ -194,145 +176,11 @@ func (a *credential) identity(ctx context.Context, db *pgxpool.Pool) (string, er
 	return "", nil
 }
 
-func (s *endpoint) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if r.URL.RequestURI() != "/ws" || r.Method != "GET" || r.Header.Get("Origin") != "" {
-		http.NotFound(w, r)
-		return
-	}
-	a, ok := credentials(r)
-	if !ok {
-		w.WriteHeader(401)
-		return
-	}
-	id, err := a.identity(r.Context(), s.db)
-	if err != nil || id == "" {
-		w.WriteHeader(401)
-		return
-	}
-	r.Header.Del("Authorization")
-	ws, err := websocket.Accept(w, r, nil)
-	if err != nil {
-		return
-	}
-	defer ws.CloseNow()
-	ws.SetReadLimit(maxSize)
-	s.mu.Lock()
-	old := s.live[id]
-	current := &session{ws, make(chan struct{})}
-	s.live[id] = current
-	s.mu.Unlock()
-	if old != nil {
-		old.ws.CloseNow()
-		<-old.done
-	}
-	defer func() {
-		s.mu.Lock()
-		close(current.done)
-		if s.live[id] == current {
-			delete(s.live, id)
-		}
-		s.mu.Unlock()
-	}()
-	ctx, cancel := context.WithCancel(r.Context())
-	defer cancel()
-	type incoming struct {
-		text bool
-		data []byte
-	}
-	input := make(chan incoming)
-	go func() {
-		defer close(input)
-		for {
-			ty, data, e := ws.Read(ctx)
-			if e != nil {
-				return
-			}
-			select {
-			case input <- incoming{ty == websocket.MessageText, data}:
-			case <-ctx.Done():
-				return
-			}
-		}
-	}()
-	send := func(f frame) bool {
-		b, e := encode(f)
-		if e != nil || len(b) > maxSize {
-			return false
-		}
-		c, done := context.WithTimeout(ctx, 5*time.Second)
-		defer done()
-		return ws.Write(c, websocket.MessageText, b) == nil
-	}
-	same := func() bool {
-		now, err := a.identity(ctx, s.db)
-		return err == nil && now == id
-	}
-	tick := time.NewTicker(500 * time.Millisecond)
-	defer tick.Stop()
-	var pending frame
-	registered := false
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-tick.C:
-			if !same() {
-				return
-			}
-		case m, ok := <-input:
-			if !ok || !same() {
-				return
-			}
-			req, obj, fields := parse(m.data)
-			facts := tm.NewContext()
-			facts.Set("connection", map[string]any{"authenticated": true, "registered": registered, "idle": true})
-			facts.Set("message", map[string]any{"text": m.text, "size": len(m.data), "json": obj, "type": req.Type, "version": req.Version, "fields": fields})
-			reply := frame{Type: "error", Version: 1, Code: "요청 형식 오류"}
-			if v, _ := policy.CheckingYocheongBateum(facts, nil); v > 0 {
-				c, done := context.WithTimeout(ctx, 5*time.Second)
-				reply, err = handle(c, s.db, id, a, registered, req)
-				done()
-				if err != nil {
-					return
-				}
-			}
-			if !send(reply) {
-				return
-			}
-			switch reply.Type {
-			case "registered":
-				registered = true
-				if pending.ID != "" && !slices.Contains(req.Subscribe, pending.Topic) {
-					pending = frame{}
-				}
-			case "unregistered":
-				registered = false
-				pending = frame{}
-			case "acked":
-				if reply.ID == pending.ID && reply.Publisher == pending.Publisher {
-					pending = frame{}
-				}
-			}
-		}
-		if !registered || pending.ID != "" {
-			continue
-		}
-		c, done := context.WithTimeout(ctx, 5*time.Second)
-		pending, err = next(c, s.db, id, a)
-		done()
-		if err != nil {
-			return
-		}
-		if pending.ID != "" && (!same() || !send(pending)) {
-			return
-		}
-	}
-}
-
 // Funcs는 Tangdown이 부르는 함수다.
 var Funcs = tm.Registry{
-	"Open":       {Fn: Open, Usage: "out:\n  https: bool\n"},
-	"Wait":       {Fn: Wait, Usage: ""},
+	"Open":       {Fn: Open, Usage: ""},
+	"Close":      {Fn: Close, Usage: ""},
+	"Receive":    {Fn: Receive, Usage: "in:\n  connection: string\nout:\n  instance: string\n  publisher: string\n  id: string\n"},
 	"Whoami":     {Fn: Whoami, Usage: "out:\n  name: string\n  publish: \"[]string\"\n  subscribe: \"[]string\"\n  expires-at: any\n"},
 	"Publish":    {Fn: Publish, Usage: "in:\n  request: map[string]any\nout:\n  status: string\n  publisher: string\n  id: string\n"},
 	"Deliveries": {Fn: Deliveries, Usage: "in:\n  request: map[string]any\nout:\n  body: string\n"},

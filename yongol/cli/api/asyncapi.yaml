@@ -4,7 +4,8 @@ info:
   version: "1"
   description: |
     통문의 WebSocket 메시지 계약 v1. 말로 된 약속은 저장소 README에 있다.
-    이 문은 용골이 생성한 서버가 아니라 custom/pkg/broker가 연다. manifest의 controller에 asyncapi를 넣으면 신원 확인이 약한 둘째 문이 생기므로 넣지 않는다.
+    소켓은 용골이 생성한 서버가 연다. 누구의 인증서인지와 승인은 custom/pkg/broker가 업그레이드 전에 승인 목록과 대조하고, 열린 연결도 되풀이해 확인한다.
+    루프백 평문(ws)은 시험용이다. 이때는 인증서 대신 인스턴스별 Bearer 토큰을 본다.
 defaultContentType: application/json
 servers:
   main:
@@ -64,25 +65,31 @@ components:
   securitySchemes:
     clientCertificate: {type: X509}
   schemas:
-    topics: {type: array, items: {type: string}}
-    occurredAt: {type: string, format: date-time}
+    name:
+      description: 이름과 식별자의 공통 꼴. 앞뒤 공백, 줄바꿈, NUL이 없는 256바이트 이하 문자열.
+      type: string
+      minLength: 1
+      maxLength: 256
+    topics: {type: array, uniqueItems: true, items: {$ref: '#/components/schemas/name'}}
+    occurredAt: {type: string, format: date-time, description: 시간대를 포함하는 RFC 3339 시각}
     messageRef:
       description: 이 메시지가 답하는 요청. 답이 아니면 필드가 없다. 그 요청을 배달받았고 지금도 그 주제를 받을 권한이 있는 인스턴스만 답할 수 있고, 답은 요청한 인스턴스만 받는다.
       type: object
       additionalProperties: false
       required: [publisher, id]
       properties:
-        publisher: {type: string}
-        id: {type: string}
+        publisher: {$ref: '#/components/schemas/name'}
+        id: {$ref: '#/components/schemas/name'}
   messages:
     register:
       payload:
         type: object
+        additionalProperties: false
         required: [type, version, instance, publish, subscribe]
         properties:
           type: {const: register}
           version: {const: 1}
-          instance: {type: string}
+          instance: {$ref: '#/components/schemas/name'}
           publish: {$ref: '#/components/schemas/topics'}
           subscribe: {$ref: '#/components/schemas/topics'}
     registered:
@@ -92,15 +99,16 @@ components:
         properties:
           type: {const: registered}
           version: {const: 1}
-          instance: {type: string}
+          instance: {$ref: '#/components/schemas/name'}
     unregister:
       payload:
         type: object
+        additionalProperties: false
         required: [type, version, instance]
         properties:
           type: {const: unregister}
           version: {const: 1}
-          instance: {type: string}
+          instance: {$ref: '#/components/schemas/name'}
     unregistered:
       payload:
         type: object
@@ -108,19 +116,20 @@ components:
         properties:
           type: {const: unregistered}
           version: {const: 1}
-          instance: {type: string}
+          instance: {$ref: '#/components/schemas/name'}
     publish:
       payload:
         type: object
+        additionalProperties: false
         required: [type, version, id, publisher, topic, occurred_at, subject, payload]
         properties:
           type: {const: publish}
           version: {const: 1}
-          id: {type: string}
-          publisher: {type: string}
-          topic: {type: string}
+          id: {$ref: '#/components/schemas/name'}
+          publisher: {$ref: '#/components/schemas/name'}
+          topic: {$ref: '#/components/schemas/name'}
           occurred_at: {$ref: '#/components/schemas/occurredAt'}
-          subject: {type: string}
+          subject: {$ref: '#/components/schemas/name'}
           payload: {type: object}
           reply_to: {$ref: '#/components/schemas/messageRef'}
     accepted:
@@ -130,9 +139,9 @@ components:
         properties:
           type: {const: accepted}
           version: {const: 1}
-          instance: {type: string}
-          publisher: {type: string}
-          id: {type: string}
+          instance: {$ref: '#/components/schemas/name'}
+          publisher: {$ref: '#/components/schemas/name'}
+          id: {$ref: '#/components/schemas/name'}
     delivery:
       payload:
         type: object
@@ -140,22 +149,23 @@ components:
         properties:
           type: {const: delivery}
           version: {const: 1}
-          publisher: {type: string}
-          id: {type: string}
-          topic: {type: string}
+          publisher: {$ref: '#/components/schemas/name'}
+          id: {$ref: '#/components/schemas/name'}
+          topic: {$ref: '#/components/schemas/name'}
           occurred_at: {$ref: '#/components/schemas/occurredAt'}
-          subject: {type: string}
+          subject: {$ref: '#/components/schemas/name'}
           payload: {type: object}
           reply_to: {$ref: '#/components/schemas/messageRef'}
     ack:
       payload:
         type: object
+        additionalProperties: false
         required: [type, version, publisher, id]
         properties:
           type: {const: ack}
           version: {const: 1}
-          publisher: {type: string}
-          id: {type: string}
+          publisher: {$ref: '#/components/schemas/name'}
+          id: {$ref: '#/components/schemas/name'}
     acked:
       payload:
         type: object
@@ -163,8 +173,8 @@ components:
         properties:
           type: {const: acked}
           version: {const: 1}
-          publisher: {type: string}
-          id: {type: string}
+          publisher: {$ref: '#/components/schemas/name'}
+          id: {$ref: '#/components/schemas/name'}
     error:
       payload:
         type: object
