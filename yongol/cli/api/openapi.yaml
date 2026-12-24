@@ -318,7 +318,7 @@ paths:
     post:
       operationId: ApproveLogin
       tags: [login]
-      summary: 청을 허락한다. 이때 키가 생긴다.
+      summary: 청을 허락한다. 이때 키가 생긴다. 이미 자기 키의 이름이면 새 키로 바뀌고 옛 키는 끊긴다.
       requestBody:
         required: true
         content:

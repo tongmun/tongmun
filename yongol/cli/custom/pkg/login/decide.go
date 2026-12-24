@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"slices"
 	"sync"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -32,6 +33,9 @@ var errNotAllowed = tmerrors.New(http.StatusForbidden, "not_allowed", "이 계�
 // invited는 이메일이 지금 허용 목록에 있는지다.
 func invited(email string) bool { return slices.Contains(allowed(), lower(email)) }
 
+// 키를 허락하거나 갱신한 때부터 쓸 수 있는 기간. 0이면 시한이 없다.
+const keyLifetime time.Duration = 0
+
 // Admit은 로그인한 뒤에 허용 목록에서 빠진 사람을 막는다. 토큰은 끝날 때까지 살아 있으므로 작업마다 부른다.
 func Admit(c tm.Context, b tm.Backing) error {
 	email, err := tm.Arg[string](c, b, "email")
@@ -48,7 +52,7 @@ func Admit(c tm.Context, b tm.Backing) error {
 	})
 }
 
-// Approve는 청을 허락하고 같은 트랜잭션에서 키를 만든다.
+// Approve는 청을 허락하고 같은 트랜잭션에서 키를 만들거나 갱신한다.
 func Approve(c tm.Context, b tm.Backing) error { return decide(c, b, "approved") }
 
 // Deny는 청을 거절한다.
@@ -128,13 +132,13 @@ func settle(ctx context.Context, tx pgx.Tx, code, user, email, status string) (n
 	if status == "approved" {
 		// 저장점을 두어 키를 만들지 못해도 청을 거절로 끝내는 쓰기가 남게 한다.
 		err := pgx.BeginFunc(ctx, tx, func(point pgx.Tx) error {
-			return broker.GrantKey(ctx, point, user, name, keyHash, publish, subscribe)
+			return broker.GrantKey(ctx, point, user, name, keyHash, publish, subscribe, keyLifetime)
 		})
 		var dup *pgconn.PgError
 		switch {
 		case errors.Is(err, broker.ErrNameTaken):
 			status, refusal = "denied", tmerrors.New(http.StatusConflict, "name_taken", "이미 쓰는 이름이라 거절했습니다. 다른 이름으로 다시 청하세요")
-		case errors.As(err, &dup) && dup.Code == "23505":
+		case errors.Is(err, broker.ErrKeyUsed), errors.As(err, &dup) && dup.Code == "23505":
 			status, refusal = "denied", tmerrors.New(http.StatusConflict, "key_used", "이미 등록된 이름이나 키라서 거절했습니다. 명령을 다시 실행하세요")
 		case err != nil:
 			return "", nil, err

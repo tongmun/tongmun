@@ -151,14 +151,20 @@ func setup(ctx context.Context, db *pgxpool.Pool) error {
 	})
 }
 
-// 같은 인스턴스의 명령과 배달을 직렬화한다. 승인 목록은 읽기 전용이다.
+// lock은 한 이름의 명령, 배달, 키 갱신을 줄 세운다. 트랜잭션이 끝나면 풀린다.
+func lock(ctx context.Context, tx pgx.Tx, instance string) error {
+	_, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('tongmun.identity'),hashtext($1))`, instance)
+	return err
+}
+
+// 같은 인스턴스의 명령과 배달을 직렬화한다. 여기서는 승인 목록을 읽기만 한다.
 // 접속 후 승인 행이 바뀌면 새 요청에는 재인증이 필요하다.
 func authenticate(ctx context.Context, tx pgx.Tx, instance string, acred credential) (approval, error) {
 	var a approval
 	if acred.cert != "" && !time.Now().Before(acred.until) {
 		return a, nil
 	}
-	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('tongmun.identity'),hashtext($1))`, instance); err != nil {
+	if err := lock(ctx, tx, instance); err != nil {
 		return a, err
 	}
 	err := tx.QueryRow(ctx, `

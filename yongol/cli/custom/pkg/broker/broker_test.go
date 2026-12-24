@@ -131,7 +131,7 @@ func grant(t *testing.T, db *pgxpool.Pool, name string, publish, subscribe []str
 	t.Helper()
 	key := testKey(name)
 	if err := pgx.BeginFunc(t.Context(), db, func(tx pgx.Tx) error {
-		return GrantKey(t.Context(), tx, "u1", name, digest([]byte(key)), publish, subscribe)
+		return GrantKey(t.Context(), tx, "u1", name, digest([]byte(key)), publish, subscribe, 0)
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -442,7 +442,7 @@ func TestGrantKey(t *testing.T) {
 	}
 	try := func(owner, name, hash string, publish []string) error {
 		return pgx.BeginFunc(t.Context(), db, func(tx pgx.Tx) error {
-			err := GrantKey(t.Context(), tx, owner, name, hash, publish, []string{})
+			err := GrantKey(t.Context(), tx, owner, name, hash, publish, []string{}, 0)
 			if errors.Is(err, ErrNameTaken) {
 				// tx가 살아 있어야 부른 쪽이 청을 denied로 끝낼 수 있다.
 				if _, e := tx.Exec(t.Context(), `SELECT 1`); e != nil {
@@ -453,7 +453,8 @@ func TestGrantKey(t *testing.T) {
 		})
 	}
 	hash := digest([]byte("other"))
-	if err := try("u1", "ask", hash, []string{"c"}); !errors.Is(err, ErrNameTaken) {
+	do(t, db, `INSERT INTO tongmun.users (id, issuer, subject, email) VALUES ('u2', 'i', 's2', 'e')`)
+	if err := try("u2", "ask", hash, []string{"c"}); !errors.Is(err, ErrNameTaken) {
 		t.Fatal(err)
 	}
 	do(t, db, `UPDATE tongmun.approvals SET revoked_at = NULL`)
@@ -461,7 +462,7 @@ func TestGrantKey(t *testing.T) {
 		t.Fatal("기존 승인이 바뀌었습니다")
 	}
 	for name, err := range map[string]error{
-		"없는 주인":   try("u2", "x", hash, []string{}),
+		"없는 주인":   try("none", "x", hash, []string{}),
 		"빈 이름":    try("u1", "", hash, []string{}),
 		"nil 주제":  try("u1", "x", hash, nil),
 		"대문자 해시":  try("u1", "x", strings.ToUpper(hash), []string{}),

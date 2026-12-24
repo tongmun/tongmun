@@ -206,7 +206,7 @@ UPDATE tongmun.approvals SET revoked_at=clock_timestamp() WHERE instance=$1;
 | 대상 | 일반 실행 역할의 권한 |
 |---|---|
 | 스키마 `tongmun` / 시퀀스 | USAGE |
-| `approvals` | SELECT. 로그인으로 키를 발급하려면 INSERT를 더한다 |
+| `approvals` | SELECT. 로그인으로 키를 발급하려면 INSERT, 갱신하려면 UPDATE(`token_hash`, `publish`, `subscribe`, `expires_at`)를 더한다 |
 | `registrations` | SELECT, INSERT, UPDATE, DELETE |
 | `messages`, `deliveries` | SELECT, INSERT, UPDATE |
 | `users`, `user_mfa` (로그인) | SELECT, INSERT, UPDATE |
@@ -218,7 +218,7 @@ UPDATE tongmun.approvals SET revoked_at=clock_timestamp() WHERE instance=$1;
 
 #### https 키 바꾸기와 끊기
 
-키는 [로그인 절차](#로그인-절차)로만 발급하고, 끊을 때는 관리자가 SQL을 쓴다. 키도 승인 목록의 한 행이고 `instance`가 키의 이름이다. 끊은 뒤의 요청은 401이다.
+키는 [로그인 절차](#로그인-절차)로만 발급하고 [갱신](#키-갱신)한다. 영구히 끊을 때는 관리자가 SQL을 쓴다. 키도 승인 목록의 한 행이고 `instance`가 키의 이름이다. 끊은 뒤의 요청은 401이다.
 
 ```sql
 SELECT instance, publish, subscribe, expires_at, revoked_at FROM tongmun.approvals WHERE instance = $1;
@@ -227,7 +227,7 @@ UPDATE tongmun.approvals SET revoked_at = clock_timestamp() WHERE instance = $1;
 
 - 기다리던 배달 조회도 곧 401로 끝난다.
 - 끊기 전에 접수된 요청은 거두지 않는다. 구독자에게 그대로 배달된다. 업무를 막으려면 받는 토문에서 막는다.
-- 행은 지우지 않는다. 기록의 발행자로 남고, 이름도 계속 쓰인 것으로 친다. 새 키는 다른 이름으로 받는다.
+- 행은 지우지 않는다. 기록의 발행자로 남고, 이름도 계속 쓰인 것으로 친다. 영구히 끊은 키는 주인도 갱신하지 못한다. 새 키는 다른 이름으로 받는다.
 
 허용 전자우편에서 사람을 빼도 그 사람이 이미 허락한 키는 계속 살아 있다. 키의 `owner`가 허락한 사람이므로 찾아서 함께 끊는다.
 
@@ -708,9 +708,20 @@ Authorization: Bearer tmk1_…
 - 청은 10분 뒤에 끝난다. `poll`의 본문은 `{"request_id": "..."}`다. `request_id`는 청한 명령만 알아야 하므로 주소에 싣지 않는다. `status`는 `pending`, `approved`, `denied`, `expired` 가운데 하나다.
 - 아직 정하지 않은 청은 모두 1,000개까지 받는다. 차면 새 청은 503이고, 청이 끝나면(10분) 자리가 난다.
 - 사람이 허락하기 전에는 아무 권한도 생기지 않는다. 화면의 확인 코드가 명령이 보여 준 것과 다르면 거절한다.
-- 이름은 처음 쓰는 것이어야 한다. 이미 쓰인 이름이면 주인이 같아도 허락되지 않고, 화면에 알린 뒤 청은 `denied`로 끝난다.
+- 이름은 처음 쓰는 것이거나 [자기 키의 이름](#키-갱신)이어야 한다. 남의 이름, 소유자가 없는 이름, 영구히 끊은 이름이면 화면에 알린 뒤 청은 `denied`로 끝난다.
 - 화면 없는 터미널에서도 된다. 사람은 아무 기기의 브라우저로 주소를 열면 된다.
 - `verification_url`은 이 문과 같은 주소(스킴, 호스트, 포트)다. 클라이언트는 다르면 화면에 내지 않고 끝낸다.
+
+### 키 갱신
+
+키를 바꾸거나, 주제를 바꾸거나, 만료된 키를 되살릴 때는 **같은 이름으로 로그인 절차를 다시 한다.** 그 이름의 소유자가 2단계 인증을 하고 허락하면 새 키로 바뀐다.
+
+- 옛 키는 그 순간부터 401이다. 만료는 새로 정해진다.
+- 주제는 새 청의 것으로 통째로 바뀐다. 더하는 것이 아니므로 계속 쓸 주제도 다시 적는다.
+- 확인하지 않은 배달은 이름에 쌓여 있으므로 새 키가 이어받는다. 옛 키가 받은 요청에 답하고 확인할 수 있다. 구독에서 뺀 주제의 배달은 나오지 않고, 나중에 그 주제를 다시 넣으면 나온다.
+- 영구히 끊은 이름은 갱신할 수 없다. 만료된 이름은 갱신할 수 있다.
+- 같은 이름의 청 여럿을 차례로 허락하면 마지막에 허락한 키만 산다.
+- 허락한 뒤 명령이 키를 저장하지 못했으면 옛 키도 새 키도 쓸 수 없다. 로그인을 다시 한다.
 
 ### 발행
 
