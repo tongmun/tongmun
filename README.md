@@ -46,6 +46,49 @@ export TONGMUN_CLIENT_CA=/run/tongmun/client-ca.pem
 
 서버의 수신 주소는 IP와 포트, `/ws` 경로를 지정한다. 예시의 루프백 주소는 같은 컴퓨터에서만 접근할 수 있다. 원격 접속을 받으려면 수신 IP를 바꾸고 클라이언트가 접속할 DNS 이름이나 IP가 서버 인증서의 SAN에 있는지 확인한다. 원격은 TLS 1.3 상호 인증을 사용한다. 서버는 전용 CA의 클라이언트 인증 체인과 승인한 URI SAN을 검사한다. WSS에서는 Bearer를 보내면 거부한다. 클라이언트도 서버 인증서의 신뢰 체인과 접속 대상 이름을 검증해야 한다. 실패해도 평문으로 재시도하지 않는다. 같은 PC에서만 명시적으로 TONGMUN_URL=ws://127.0.0.1:8080/ws를 지정할 수 있다. 이 경우 인증서 없이 Bearer 토큰으로만 인증하므로 별도 시험용 DB를 권장한다.
 
+### Kubernetes에 올리기
+
+매니페스트는 표준 자원만 쓴다. 명령은 저장소 루트에서 실행한다. 비밀 값은 매니페스트에 없고 아래 절차로 Secret에 한 번만 넣는다.
+
+| 경로 | 내용 |
+|---|---|
+| `Dockerfile` | 서버 이미지. 미리 빌드한 정적 실행 파일을 담고 루트가 아닌 사용자(65532)로 돈다 |
+| `k8s/postgres/` | 토문들이 함께 쓰는 PostgreSQL. 올리는 법과 토문별 데이터베이스·계정 만드는 법은 [k8s/postgres/README.md](k8s/postgres/README.md) |
+| `k8s/tongmun/` | 통문 서버. 네임스페이스 `tongmun`, Deployment, Service(NodePort 30843) |
+| `k8s/registry/` | 개발용 클러스터 안 이미지 저장소(`localhost:30500`). 바깥 저장소를 쓰면 필요 없다 |
+
+1. 이미지를 만들어 클러스터가 받을 수 있는 저장소에 올린다. 다른 저장소를 쓰면 `k8s/tongmun/kustomization.yaml`의 `images`를 고친다.
+
+```sh
+yongl gen yongol artifacts
+(cd artifacts/backend && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o tongmun ./cmd/tongmun)
+kubectl apply -f k8s/registry/registry.yaml
+docker build -t localhost:30500/tongmun:0.1.1 .
+docker push localhost:30500/tongmun:0.1.1
+```
+
+2. [k8s/postgres/README.md](k8s/postgres/README.md)대로 PostgreSQL을 올리고, `kubectl apply -f k8s/tongmun/namespace.yaml` 뒤에 통문의 데이터베이스·계정·Secret `tongmun-db`를 만든다.
+3. 서버 인증서와 토문 인증서용 CA를 준비해 Secret `tongmun-tls`에 넣는다. 서버 인증서의 SAN에는 토문이 접속할 이름과 IP(클러스터 안은 `tongmun.tongmun.svc`, 밖은 노드 주소)가 있어야 한다. CA의 개인 키는 이 Secret에 넣지 않는다.
+
+```sh
+kubectl -n tongmun create secret generic tongmun-tls --from-file=tls.crt=server.crt --from-file=tls.key=server.key --from-file=client-ca.crt=client-ca.crt
+```
+
+4. 서버를 올린다. 첫 실행 때 `tongmun` 스키마를 만든다.
+
+```sh
+kubectl apply -k k8s/tongmun
+kubectl -n tongmun rollout status deployment/tongmun
+```
+
+5. 토문을 승인한다. 아래 [승인과 철회](#승인과-철회)의 SQL을 관리자로 실행한다.
+
+```sh
+kubectl -n postgres exec -it postgres-0 -- psql -U postgres -d tongmun
+```
+
+파드 안에서는 루프백이 아니므로 평문 `ws`를 쓸 수 없고 `wss` 상호 TLS만 쓴다. 클러스터 안의 토문은 `wss://tongmun.tongmun.svc:8443/ws`로, 밖의 토문은 `wss://<노드 주소>:30843/ws`로 접속한다. 생사 확인은 포트가 열렸는지만 본다(TCP). 서버에 상태 확인용 접점이 없기 때문이다.
+
 ### 승인과 철회
 
 WSS에서는 외부 PKI가 발급한 clientAuth 인증서에 인스턴스 고유 URI SAN을 하나만 넣는다. 예를 들어 `spiffe://tongmun.test/tongmun/office-a`와 승인 행의 cert_uri가 정확히 같아야 한다. 해당 URI 발급을 소유자에게만 허용하는 전용 CA를 신뢰한다. 같은 URI를 유지하면 인증서 갱신 후에도 재승인 없이 재접속한다. 지문을 추가 고정하려면 cert_hash를 채우고 갱신 때 관리자가 교체한다. 인증서 분실 시 즉시 승인을 철회하고 새 지문 또는 새 URI로 재승인한다. CA 철회 목록을 실시간 조회하지 않는다.

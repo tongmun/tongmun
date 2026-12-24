@@ -1,0 +1,97 @@
+# Secret은 이 매니페스트에 없다. README의 절차로 한 번만 만든다.
+#   tongmun-db  : pgpass(통문 계정의 PostgreSQL 비밀번호 파일), password
+#   tongmun-tls : tls.crt, tls.key(서버 인증서), client-ca.crt(토문 인증서를 발급한 CA)
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: tongmun
+  labels:
+    app.kubernetes.io/name: tongmun
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: tongmun
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: tongmun
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: tongmun
+          image: tongmun
+          args: ["serve"]
+          env:
+            - name: TONGMUN_URL
+              value: wss://0.0.0.0:8443/ws
+            - name: TONGMUN_TLS_CERT
+              value: /run/tongmun/tls/tls.crt
+            - name: TONGMUN_TLS_KEY
+              value: /run/tongmun/tls/tls.key
+            - name: TONGMUN_CLIENT_CA
+              value: /run/tongmun/tls/client-ca.crt
+            - name: PGHOST
+              value: postgres.postgres.svc
+            - name: PGPORT
+              value: "5432"
+            - name: PGUSER
+              value: tongmun
+            - name: PGDATABASE
+              value: tongmun
+            - name: PGPASSFILE
+              value: /run/tongmun/db/pgpass
+          ports:
+            - name: wss
+              containerPort: 8443
+          # 통문에는 상태 확인용 HTTP 접점이 없고 접속에 클라이언트 인증서가 필요하다.
+          # 그래서 포트가 열렸는지만 본다.
+          startupProbe:
+            tcpSocket:
+              port: wss
+            periodSeconds: 2
+            failureThreshold: 30
+          readinessProbe:
+            tcpSocket:
+              port: wss
+            periodSeconds: 5
+          livenessProbe:
+            tcpSocket:
+              port: wss
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: 20m
+              memory: 32Mi
+            limits:
+              cpu: 500m
+              memory: 128Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: tls
+              mountPath: /run/tongmun/tls
+              readOnly: true
+            - name: db
+              mountPath: /run/tongmun/db
+              readOnly: true
+      volumes:
+        - name: tls
+          secret:
+            secretName: tongmun-tls
+        - name: db
+          secret:
+            secretName: tongmun-db
+            items:
+              - key: pgpass
+                path: pgpass
