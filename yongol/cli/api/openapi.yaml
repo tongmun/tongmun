@@ -65,6 +65,7 @@ paths:
       description: |
         확인(ack)하기 전에는 다시 물으면 같은 배달이 다시 나온다.
         쌓인 것이 없으면 wait 초까지 기다렸다가 빈 목록으로 답한다.
+        동시에 기다리는 조회가 너무 많으면 429다. 쌓인 것이 있거나 wait가 0이면 429로 막지 않는다.
         reply_to_id를 주면 이 키가 발행한 그 메시지를 reply_to로 가리키는 배달만 준다.
       parameters:
         - name: limit
@@ -91,6 +92,7 @@ paths:
                     items: {$ref: '#/components/schemas/PendingDelivery'}
         "400": {$ref: '#/components/responses/Error'}
         "401": {$ref: '#/components/responses/Error'}
+        "429": {$ref: '#/components/responses/Error'}
   /v1/deliveries/ack:
     post:
       operationId: AckDelivery
@@ -123,6 +125,7 @@ paths:
         명령이 키를 만들고 그 SHA-256(소문자 16진수)만 보낸다. 키 원문은 보내지 않는다.
         통문은 청을 저장하고, 사람이 브라우저로 열 주소와 화면에서 대조할 확인 코드를 돌려준다.
         청은 expires_at에 끝난다. 사람이 허락하기 전에는 아무 권한도 생기지 않는다.
+        기다리는 청이 너무 많으면 503이다. 청이 끝나면 자리가 난다.
       security: []
       requestBody:
         required: true

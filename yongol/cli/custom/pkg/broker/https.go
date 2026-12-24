@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -24,6 +25,44 @@ const keyPrefix = "tmk1_"
 type door struct {
 	db      *pgxpool.Pool
 	closing <-chan struct{}
+	waits   waits
+}
+
+// 동시에 기다리는 조회의 상한. 하나가 0.5초마다 DB를 보고 연결과 고루틴을 붙든다.
+// tongctl은 명령 하나가 조회 하나를 기다리므로 한 키로 열여섯 명령을 함께 돌릴 수 있다.
+const (
+	maxKeyWaits = 16
+	maxWaits    = 128
+)
+
+// waits는 기다리는 조회의 수다. 이 프로세스의 것만 센다.
+type waits struct {
+	mu    sync.Mutex
+	total int
+	byKey map[string]int
+}
+
+func (w *waits) enter(name string) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.total >= maxWaits || w.byKey[name] >= maxKeyWaits {
+		return false
+	}
+	if w.byKey == nil {
+		w.byKey = map[string]int{}
+	}
+	w.total++
+	w.byKey[name]++
+	return true
+}
+
+func (w *waits) leave(name string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.total--
+	if w.byKey[name]--; w.byKey[name] == 0 {
+		delete(w.byKey, name)
+	}
 }
 
 var opened atomic.Pointer[door]
@@ -53,6 +92,7 @@ var refusals = map[string]struct {
 	"reply_not_allowed":    {403, "이 키가 받은 요청이 아니어서 답할 수 없습니다"},
 	"message_conflict":     {409, "같은 식별자로 다른 내용을 이미 발행했습니다"},
 	"delivery_not_found":   {404, "그런 배달이 없습니다"},
+	"rate_limit_exceeded":  {429, "동시에 기다리는 조회가 너무 많습니다"},
 	"unavailable":          {503, "잠시 처리할 수 없습니다"},
 }
 
@@ -267,6 +307,7 @@ func Deliveries(c tm.Context, b tm.Backing) error {
 
 func (a caller) await(limit int, wait time.Duration, replyTo string) ([]frame, error) {
 	deadline := time.Now().Add(wait)
+	waiting := false
 	for {
 		ctx, cancel := context.WithTimeout(a.request.Context(), 5*time.Second)
 		found, valid, err := backlog(ctx, a.db, a.name, a.credential, limit, replyTo)
@@ -280,6 +321,14 @@ func (a caller) await(limit int, wait time.Duration, replyTo string) ([]frame, e
 		left := time.Until(deadline)
 		if len(found) > 0 || left <= 0 {
 			return found, nil
+		}
+		// 줄 것이 있으면 상한과 상관없이 주고, 기다려야 할 때만 자리를 잡는다.
+		if !waiting {
+			if !a.waits.enter(a.name) {
+				return nil, refuse("rate_limit_exceeded")
+			}
+			defer a.waits.leave(a.name)
+			waiting = true
 		}
 		select {
 		case <-time.After(min(left, 500*time.Millisecond)):
