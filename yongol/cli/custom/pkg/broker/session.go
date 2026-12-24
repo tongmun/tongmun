@@ -182,6 +182,11 @@ func (s *session) answered() {
 			if s.reply.ID == s.pending.ID && s.reply.Publisher == s.pending.Publisher {
 				s.pending = frame{}
 			}
+		case "error":
+			// 시한이 지난 배달의 확인은 거절된다. 그 배달을 붙들고 있으면 다음 것을 보내지 못한다.
+			if s.request.Type == "ack" && s.request.ID == s.pending.ID && s.request.Publisher == s.pending.Publisher {
+				s.pending = frame{}
+			}
 		}
 	}
 	s.mu.Unlock()

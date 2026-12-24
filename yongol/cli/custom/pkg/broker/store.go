@@ -143,11 +143,15 @@ func setup(ctx context.Context, db *pgxpool.Pool) error {
 			return err
 		}
 		var ready bool
-		if err := tx.QueryRow(ctx, complete).Scan(&ready); err != nil || ready {
+		if err := tx.QueryRow(ctx, complete).Scan(&ready); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, schema)
-		return err
+		if !ready {
+			if _, err := tx.Exec(ctx, schema); err != nil {
+				return err
+			}
+		}
+		return setupRetention(ctx, tx)
 	})
 }
 

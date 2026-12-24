@@ -130,7 +130,7 @@ func take(ctx context.Context, db *pgxpool.Pool, instance string, acred credenti
 func candidates(ctx context.Context, tx pgx.Tx, c tangine.Context, acl approval, instance string, want selection) ([]frame, error) {
 	rows, err := tx.Query(ctx, `
 		SELECT m.publisher, m.id, m.topic, m.occurred_at, m.subject, m.payload, m.reply_publisher, m.reply_id,
-		       m.topic = ANY (r.subscribe), d.acked_at IS NULL
+		       m.topic = ANY (r.subscribe), d.acked_at IS NULL AND NOT `+late("$6")+`
 		FROM tongmun.deliveries d
 		JOIN tongmun.messages m USING (publisher, id)
 		JOIN tongmun.registrations r ON r.instance = d.instance
@@ -138,8 +138,9 @@ func candidates(ctx context.Context, tx pgx.Tx, c tangine.Context, acl approval,
 		  AND m.topic = ANY (r.subscribe) AND m.topic = ANY ($2::text[])
 		  AND (m.reply_publisher IS NULL OR m.reply_publisher = $1)
 		  AND ($4 = '' OR m.reply_publisher = $1 AND m.reply_id = $4)
+		  AND NOT `+late("$6")+`
 		ORDER BY m.seq
-		LIMIT $5`, instance, acl.subscribe, want.pending, want.replyTo, want.limit)
+		LIMIT $5`, instance, acl.subscribe, want.pending, want.replyTo, want.limit, unackedFor)
 	if err != nil {
 		return nil, err
 	}
@@ -208,12 +209,12 @@ func register(ctx context.Context, tx pgx.Tx, c tangine.Context, acl approval, i
 	if !registered {
 		if _, err := tx.Exec(ctx, `
 			UPDATE tongmun.deliveries SET pending = true
-			WHERE instance = $1 AND acked_at IS NULL AND NOT pending`, instance); err != nil {
+			WHERE instance = $1 AND acked_at IS NULL AND expired_at IS NULL AND NOT pending`, instance); err != nil {
 			return frame{}, err
 		}
 	}
 	if registered {
-		if _, err := tx.Exec(ctx, `UPDATE tongmun.deliveries d SET pending=true FROM tongmun.messages m WHERE d.publisher=m.publisher AND d.id=m.id AND d.instance=$1 AND d.acked_at IS NULL AND NOT d.pending AND NOT(m.topic=ANY($2::text[]))`, instance, req.Subscribe); err != nil {
+		if _, err := tx.Exec(ctx, `UPDATE tongmun.deliveries d SET pending=true FROM tongmun.messages m WHERE d.publisher=m.publisher AND d.id=m.id AND d.instance=$1 AND d.acked_at IS NULL AND d.expired_at IS NULL AND NOT d.pending AND NOT(m.topic=ANY($2::text[]))`, instance, req.Subscribe); err != nil {
 			return frame{}, err
 		}
 	}
@@ -239,32 +240,37 @@ func publish(ctx context.Context, tx pgx.Tx, c tangine.Context, acl approval, in
 	}
 	var old frame
 	var payload string
-	var replyPublisher, replyID *string
+	var replyPublisher, replyID, print *string
+	var cleared bool
 	stored, same := true, false
 	err := tx.QueryRow(ctx, `
-		SELECT topic, occurred_at, subject, payload, reply_publisher, reply_id FROM tongmun.messages
+		SELECT topic, occurred_at, subject, CASE WHEN fingerprint IS NULL THEN payload ELSE '' END, reply_publisher, reply_id,
+		       fingerprint, cleared_at IS NOT NULL
+		FROM tongmun.messages
 		WHERE publisher = $1 AND id = $2`, req.Publisher, req.ID).
-		Scan(&old.Topic, &old.OccurredAt, &old.Subject, &payload, &replyPublisher, &replyID)
+		Scan(&old.Topic, &old.OccurredAt, &old.Subject, &payload, &replyPublisher, &replyID, &print, &cleared)
 	if errors.Is(err, pgx.ErrNoRows) {
 		stored = false
 	} else if err != nil {
 		return frame{}, err
-	} else if old.Topic == req.Topic && old.OccurredAt == req.OccurredAt && old.Subject == req.Subject &&
+	} else if old.Topic == req.Topic && old.OccurredAt == req.OccurredAt &&
 		sameReference(reference(replyPublisher, replyID), req.ReplyTo) {
-		if same, err = sameJSON([]byte(payload), req.Payload); err != nil {
+		if same, err = sameContent(print, cleared, old.Subject, payload, req); err != nil {
 			return frame{}, err
 		}
 	}
-	var handler, handlerAllowed bool
+	var handler, handlerAllowed, requestClosed bool
 	if req.ReplyTo != nil {
-		// deliveries는 messages를 참조하므로 배달 기록이 있으면 요청도 있다.
+		// deliveries는 messages를 참조하므로 배달 기록이 있으면 요청도 있다. 답을 저장할 때까지 요청의 이력을 붙들어 둔다.
 		if err := tx.QueryRow(ctx, `
-			SELECT d.delivered_at IS NOT NULL, m.topic = ANY ($4::text[])
+			SELECT d.delivered_at IS NOT NULL, m.topic = ANY ($4::text[]),
+			       (m.fingerprint IS NOT NULL OR m.cleared_at IS NOT NULL) AND m.accepted_at <= clock_timestamp() - $5::interval
 			FROM tongmun.deliveries d
 			JOIN tongmun.messages m USING (publisher, id)
-			WHERE d.instance = $1 AND d.publisher = $2 AND d.id = $3`,
-			instance, req.ReplyTo.Publisher, req.ReplyTo.ID, acl.subscribe).
-			Scan(&handler, &handlerAllowed); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			WHERE d.instance = $1 AND d.publisher = $2 AND d.id = $3
+			FOR KEY SHARE OF m`,
+			instance, req.ReplyTo.Publisher, req.ReplyTo.ID, acl.subscribe, historyFor).
+			Scan(&handler, &handlerAllowed, &requestClosed); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return frame{}, err
 		}
 	}
@@ -276,6 +282,7 @@ func publish(ctx context.Context, tx pgx.Tx, c tangine.Context, acl approval, in
 		"reply":            req.ReplyTo != nil,
 		"handler":          handler,
 		"handler-allowed":  handlerAllowed,
+		"request-closed":   requestClosed,
 	})
 
 	accepted := frame{Type: "accepted", Version: 1, Instance: instance, Publisher: req.Publisher, ID: req.ID}
@@ -294,14 +301,24 @@ func publish(ctx context.Context, tx pgx.Tx, c tangine.Context, acl approval, in
 	if req.ReplyTo != nil {
 		replyPublisher, replyID = &req.ReplyTo.Publisher, &req.ReplyTo.ID
 	}
-	if _, err := tx.Exec(ctx, `
-		INSERT INTO tongmun.messages (publisher, id, topic, occurred_at, subject, payload, reply_publisher, reply_id)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-		req.Publisher, req.ID, req.Topic, req.OccurredAt, req.Subject, string(req.Payload), replyPublisher, replyID); err != nil {
-		return frame{}, err
-	}
 	targets, err := recipients(ctx, tx, req.Topic, req.ReplyTo)
 	if err != nil {
+		return frame{}, err
+	}
+	content, err := newFingerprint(req.Subject, req.Payload)
+	if err != nil {
+		return frame{}, err
+	}
+	subject, body := req.Subject, string(req.Payload)
+	// 전달 기록은 접수할 때만 생긴다. 받을 이가 없으면 원문을 쓸 곳이 없으므로 처음부터 적지 않는다.
+	erased := holds(newcomer(len(targets)), policy.CheckingWonmunBium)
+	if erased {
+		subject, body = "", ""
+	}
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO tongmun.messages (publisher, id, topic, occurred_at, subject, payload, reply_publisher, reply_id, fingerprint, cleared_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, CASE WHEN $10 THEN now() END)`,
+		req.Publisher, req.ID, req.Topic, req.OccurredAt, subject, body, replyPublisher, replyID, content, erased); err != nil {
 		return frame{}, err
 	}
 	if len(targets) > 0 {
@@ -352,18 +369,19 @@ func recipients(ctx context.Context, tx pgx.Tx, topic string, replyTo *ref) ([]s
 }
 
 func acknowledge(ctx context.Context, tx pgx.Tx, c tangine.Context, instance string, req frame) (frame, error) {
-	var delivered, recorded, reply, requester bool
+	var delivered, recorded, expired, reply, requester bool
 	err := tx.QueryRow(ctx, `
-		SELECT d.delivered_at IS NOT NULL, d.acked_at IS NOT NULL,
+		SELECT d.delivered_at IS NOT NULL, d.acked_at IS NOT NULL, `+late("$4")+`,
 		       m.reply_publisher IS NOT NULL, m.reply_publisher IS NOT DISTINCT FROM d.instance
 		FROM tongmun.deliveries d
 		JOIN tongmun.messages m USING (publisher, id)
-		WHERE d.instance = $1 AND d.publisher = $2 AND d.id = $3`, instance, req.Publisher, req.ID).
-		Scan(&delivered, &recorded, &reply, &requester)
+		WHERE d.instance = $1 AND d.publisher = $2 AND d.id = $3
+		FOR UPDATE OF d`, instance, req.Publisher, req.ID, unackedFor).
+		Scan(&delivered, &recorded, &expired, &reply, &requester)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return frame{}, err
 	}
-	c.Set("ack", facts{"delivered": delivered, "recorded": recorded})
+	c.Set("ack", facts{"delivered": delivered, "recorded": recorded, "expired": expired})
 	c.Set("delivery", facts{"reply": reply, "requester": requester})
 
 	acked := frame{Type: "acked", Version: 1, Publisher: req.Publisher, ID: req.ID}
@@ -374,7 +392,8 @@ func acknowledge(ctx context.Context, tx pgx.Tx, c tangine.Context, instance str
 		return reject(c,
 			reason{"등록 전 요청", policy.CheckingDeungrokJeonYocheong},
 			reason{"확인할 배달 없음", policy.CheckingHwakinhalBaedalEopeum},
-			reason{"확인할 배달 없음", policy.CheckingNamuiDap})
+			reason{"확인할 배달 없음", policy.CheckingNamuiDap},
+			reason{"확인할 배달 없음", policy.CheckingNeuteunHwakin})
 	}
 	if _, err := tx.Exec(ctx, `
 		UPDATE tongmun.deliveries SET acked_at = clock_timestamp(), pending = false
@@ -382,7 +401,7 @@ func acknowledge(ctx context.Context, tx pgx.Tx, c tangine.Context, instance str
 		instance, req.Publisher, req.ID); err != nil {
 		return frame{}, err
 	}
-	return acked, nil
+	return acked, eraseAcked(ctx, tx, req.Publisher, req.ID)
 }
 
 func reference(publisher, id *string) *ref {

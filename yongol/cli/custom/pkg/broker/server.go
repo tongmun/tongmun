@@ -72,12 +72,16 @@ func Open(c tm.Context, _ tm.Backing) error {
 	if err != nil {
 		return err
 	}
+	if err := checkRetention(); err != nil {
+		return err
+	}
 	ctx := tm.GoContext(c)
 	db, err := database(ctx)
 	if err != nil {
 		return err
 	}
 	opening = db
+	go keep(ctx, db)
 	serve.OnListen(func(l *serve.Listener) error {
 		if l.Name == "ws" {
 			l.Addr, l.Plain = addr, !secure
