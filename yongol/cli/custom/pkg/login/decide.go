@@ -36,6 +36,12 @@ func invited(email string) bool { return slices.Contains(allowed(), lower(email)
 // 키를 허락하거나 갱신한 때부터 쓸 수 있는 기간. 0이면 시한이 없다.
 const keyLifetime time.Duration = 0
 
+// 중개는 개인 키를 볼 때마다 소유자가 지금도 로그인할 수 있는 사람인지 여기에 묻는다.
+// 로그인이 꺼졌거나 허용 목록이 비면 아무도 아니다.
+func init() { broker.AdmitOwners(owner) }
+
+func owner(email string) bool { return isOpen() && invited(email) }
+
 // Admit은 로그인한 뒤에 허용 목록에서 빠진 사람을 막는다. 토큰은 끝날 때까지 살아 있으므로 작업마다 부른다.
 func Admit(c tm.Context, b tm.Backing) error {
 	email, err := tm.Arg[string](c, b, "email")

@@ -169,14 +169,15 @@ func (a *credential) identity(ctx context.Context, db *pgxpool.Pool) (string, er
 	c, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	var id, revision string
-	err := db.QueryRow(c, `SELECT instance,xmin::text FROM tongmun.approvals WHERE `+matchCredential+` AND revoked_at IS NULL AND expires_at>clock_timestamp()`, a.hash, a.uri, a.cert).Scan(&id, &revision)
+	var s standing
+	err := db.QueryRow(c, `SELECT instance,xmin::text,`+standingColumns+` FROM tongmun.approvals WHERE `+matchCredential, a.hash, a.uri, a.cert).Scan(append([]any{&id, &revision}, s.fields()...)...)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return "", err
 	}
 	if a.revision == "" {
 		a.revision = revision
 	}
-	ok := err == nil && revision == a.revision && id != "" && (a.cert == "" || time.Now().Before(a.until))
+	ok := err == nil && s.live() && revision == a.revision && id != "" && (a.cert == "" || time.Now().Before(a.until))
 	facts := tm.NewContext()
 	facts.Set("connection", map[string]any{"authenticated": ok})
 	if v, _ := policy.CheckingJeopsokHeoyong(facts, nil); v > 0 {

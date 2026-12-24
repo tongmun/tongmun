@@ -122,7 +122,7 @@ func secure(t *testing.T) secured {
 
 func (s secured) start(t *testing.T, db *pgxpool.Pool) *process {
 	t.Helper()
-	p := spawn(t, db, s.url, s.env...)
+	p := spawn(t, db, s.url, append(signIn("e"), s.env...)...)
 	return p.ready(p.addr).ready(s.httpsAt)
 }
 

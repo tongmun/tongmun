@@ -16,8 +16,6 @@ func clearSettings(t *testing.T) {
 	}
 }
 
-func isOpen() bool { v, _ := Open(nil, nil); return v > 0 }
-
 func TestPrepareClosesWithoutSettings(t *testing.T) {
 	clearSettings(t)
 	if err := Prepare(nil, nil); err != nil || isOpen() {
@@ -75,6 +73,25 @@ func TestAdmitFollowsCurrentList(t *testing.T) {
 		if (err == nil) != want || err != nil && err != error(errNotAllowed) {
 			t.Errorf("%q: %v", list, err)
 		}
+	}
+}
+
+// 로그인이 꺼졌거나 목록이 비면 주인이 누구든 개인 키를 허용하지 않는다.
+func TestOwnerNeedsOpenLogin(t *testing.T) {
+	clearSettings(t)
+	for list, want := range map[string]bool{"a@example.com": true, "x@example.com, A@EXAMPLE.com": true, "b@example.com": false, "": false, " , ": false} {
+		t.Setenv(emailsEnv, list)
+		if owner("a@example.com") != want {
+			t.Errorf("%q: %v", list, !want)
+		}
+		if owner("") {
+			t.Errorf("%q: 빈 이메일을 허용했다", list)
+		}
+	}
+	t.Setenv(emailsEnv, "a@example.com")
+	closed.Store(true)
+	if owner("a@example.com") {
+		t.Error("로그인이 꺼졌는데 허용했다")
 	}
 }
 

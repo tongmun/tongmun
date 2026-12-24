@@ -3,6 +3,10 @@
 WebSocket 접속과 요청 한 건을 받아도 되는지 판정한다. Go는 사실만 적는다. 참·거짓 값은 모두 참이 정상이고, 값이 없으면 받지 않는다.
 
 - `connection.authenticated`: 루프백 WS의 Bearer 토큰 또는 WSS의 인증서 URI SAN이 지금 유효한 인스턴스 한 개의 것으로 확인됐는지
+- `approval.revoked`: 승인을 영구히 끊었는지. 거짓도 반드시 적는다.
+- `approval.expired`: 승인의 만료 시각이 됐거나 지났는지. 만료 시각 그 순간부터 참이다. 거짓도 반드시 적는다.
+- `approval.personal`: 승인에 소유자가 있는 개인 키인지. 거짓도 반드시 적는다. 적지 않으면 개인 키로 본다.
+- `approval.owner-allowed`: 로그인이 열려 있고 소유자의 이메일이 지금 허용 목록에 있는지. 개인 키일 때만 뜻이 있다.
 - `connection.registered`: 이 연결에 `registered` 응답을 보냈고 그 뒤 등록을 해제하지 않았는지
 - `connection.idle`: 이 요청보다 먼저 받은 요청에 모두 응답했는지
 - `message.text`: 텍스트 프레임인지
@@ -11,6 +15,8 @@ WebSocket 접속과 요청 한 건을 받아도 되는지 판정한다. Go는 �
 - `message.type`, `message.version`: 본문에서 읽은 값
 - `message.fields`: 해당 `type`의 v1 필드가 빠짐없이 있고 자료형이 맞는지
 - `message.own`: `register`와 `unregister`의 `instance`, `publish`의 `publisher`가 인증된 인스턴스와 같은지. `ack`의 `publisher`는 원래 발행자이므로 `ack`에는 쓰지 않는다.
+
+`승인 유효`는 신원 자료로 승인 행을 찾은 다음에 본다. 끊김과 만료가 먼저고, 소유자는 둘 다 아닐 때 가른다. 소유자가 없는 승인(조직의 인증서 신원, 관리자가 적은 토큰)은 허용 목록과 상관없다. 소유자가 막힌 승인은 행을 바꾸지 않으므로 다시 허용하면 그대로 되살아난다. 접속, 요청, 배달, 답을 받을 이를 고를 때 모두 이 사안을 쓴다. 어느 쪽 때문에 막혔는지는 부른 쪽에 알려 주지 않는다.
 
 거절 사유는 여러 개가 함께 성립할 수 있다. 사안을 적은 순서가 알릴 사유의 우선순위다.
 
@@ -26,6 +32,10 @@ WebSocket 접속과 요청 한 건을 받아도 되는지 판정한다. Go는 �
 
 - `인증 확인` 은 {value: 맥락["connection"]["authenticated"]} 를 기준으로 하는 `비교`.`IsTrue` 쓰는 규칙이다
 - `인증 미확인` 은 {value: 맥락["connection"]["authenticated"]} 를 기준으로 하는 `비교`.`IsNotTrue` 쓰는 규칙이다
+- `만료 전 확인` 은 {value: 맥락["approval"]["expired"], target: false} 를 기준으로 하는 `비교`.`Equals` 쓰는 규칙이다
+- `끊김 없음 미확인` 은 {value: 맥락["approval"]["revoked"], target: false} 를 기준으로 하는 `비교`.`NotEquals` 쓰는 규칙이다
+- `소유자 없음 미확인` 은 {value: 맥락["approval"]["personal"], target: false} 를 기준으로 하는 `비교`.`NotEquals` 쓰는 규칙이다
+- `소유자 허용 확인` 은 {value: 맥락["approval"]["owner-allowed"]} 를 기준으로 하는 `비교`.`IsTrue` 쓰는 규칙이다
 - `텍스트 미확인` 은 {value: 맥락["message"]["text"]} 를 기준으로 하는 `비교`.`IsNotTrue` 쓰는 규칙이다
 - `한도 안 아님` 은 {value: 맥락["message"]["size"], target: 1048576} 을 기준으로 하는 `비교`.`IsNotAtMost` 쓰는 규칙이다
 - `객체 미확인` 은 {value: 맥락["message"]["json"]} 을 기준으로 하는 `비교`.`IsNotTrue` 쓰는 규칙이다
@@ -42,6 +52,16 @@ WebSocket 접속과 요청 한 건을 받아도 되는지 판정한다. Go는 �
 
 ## tangdown:사안
 
+- `소유자 막힘` 의 경우에
+  1. `소유자 없음 미확인` 은 일반 규칙이다
+  2. `소유자 허용 확인` 은 예외 규칙이다
+  3. `소유자 허용 확인` 이면 `소유자 없음 미확인` 무효다
+- `승인 유효` 의 경우에
+  1. `만료 전 확인` 은 일반 규칙이다
+  2. `끊김 없음 미확인` 은 예외 규칙이다
+  3. `막힌 소유자` 는 `소유자 막힘` 판정 쓰는 예외 규칙이다
+  4. `끊김 없음 미확인` 이면 `만료 전 확인` 무효다
+  5. `막힌 소유자` 면 `만료 전 확인` 무효다
 - `접속 허용` 의 경우에
   1. `인증 확인` 은 일반 규칙이다
 - `인증 안 됨` 의 경우에

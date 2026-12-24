@@ -141,10 +141,19 @@ func (p *process) ready(addr string) *process {
 	return nil
 }
 
-// launch는 루프백 평문 서버를 띄운다.
+// signIn은 로그인을 열고 그 이메일만 허용하는 설정이다. 이것이 없는 서버에서는 개인 키가 모두 막힌다.
+func signIn(emails string) []string {
+	secret := strings.Repeat("0", 64)
+	return []string{
+		"TONGMUN_JWT_SECRET=" + secret, "TONGMUN_MFA_KEY=" + secret, "TONGMUN_OIDC_CLIENT_ID=c", "TONGMUN_OIDC_CLIENT_SECRET=s",
+		"TONGMUN_OIDC_REDIRECT_URL=https://localhost/v1/login", "TONGMUN_OIDC_ALLOWED_EMAILS=" + emails,
+	}
+}
+
+// launch는 루프백 평문 서버를 띄운다. grant로 만든 키의 소유자를 허용한다.
 func launch(t *testing.T, db *pgxpool.Pool) *process {
 	t.Helper()
-	p := spawn(t, db, fmt.Sprintf("ws://127.0.0.1:%d/ws", port(t)))
+	p := spawn(t, db, fmt.Sprintf("ws://127.0.0.1:%d/ws", port(t)), signIn("e")...)
 	return p.ready(p.addr)
 }
 

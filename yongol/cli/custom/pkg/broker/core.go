@@ -322,10 +322,7 @@ func recipients(ctx context.Context, tx pgx.Tx, topic string, replyTo *ref) ([]s
 		requester = replyTo.Publisher
 	}
 	rows, err := tx.Query(ctx, `
-		SELECT r.instance,
-		       a.revoked_at IS NULL AND a.expires_at > clock_timestamp(),
-		       $1 = ANY (r.subscribe),
-		       $1 = ANY (a.subscribe)
+		SELECT r.instance, $1 = ANY (r.subscribe), $1 = ANY (a.subscribe), `+standingColumns+`
 		FROM tongmun.registrations r
 		JOIN tongmun.approvals a USING (instance)
 		WHERE $2 = '' OR r.instance = $2
@@ -337,13 +334,14 @@ func recipients(ctx context.Context, tx pgx.Tx, topic string, replyTo *ref) ([]s
 	var targets []string
 	for rows.Next() {
 		var target string
-		var valid, subscribed, allowed bool
-		if err := rows.Scan(&target, &valid, &subscribed, &allowed); err != nil {
+		var subscribed, allowed bool
+		var s standing
+		if err := rows.Scan(append([]any{&target, &subscribed, &allowed}, s.fields()...)...); err != nil {
 			return nil, err
 		}
 		c := tangine.NewContext()
 		c.Set("delivery", facts{
-			"registered": valid, "subscribed": subscribed, "topic-allowed": allowed,
+			"registered": s.live(), "subscribed": subscribed, "topic-allowed": allowed,
 			"reply": replyTo != nil, "requester": target == requester,
 		})
 		if holds(c, policy.CheckingJeondalGirokDaesang) {

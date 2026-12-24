@@ -43,10 +43,13 @@ func Prepare(tm.Context, tm.Backing) error {
 		if raw := os.Getenv(redirectEnv); raw != "" && !pageURL(raw) {
 			return errors.New(redirectEnv + "은 https://이름[:포트]" + pagePath + " 꼴이어야 합니다")
 		}
+		if len(allowed()) == 0 {
+			slog.Warn("login: 허용 이메일이 비어 로그인을 닫습니다. 로그인으로 받은 키도 모두 막힙니다", "env", emailsEnv)
+		}
 		return nil
 	}
 	closed.Store(true)
-	slog.Info("login: 설정이 없어 로그인을 닫습니다")
+	slog.Warn("login: 로그인 설정이 하나도 없어 로그인을 닫습니다. 로그인으로 받은 키도 모두 막힙니다")
 	for _, name := range startEnvs {
 		raw := make([]byte, 32)
 		rand.Read(raw)
@@ -64,8 +67,10 @@ func pageURL(raw string) bool {
 
 // Open은 로그인 설정이 모두 있을 때만 성립한다. 허용 이메일이 비면 아무도 들어올 수 없으므로 닫힌 것이다.
 func Open(tm.Context, tm.Backing) (float64, any) {
-	return verdict(!closed.Load() && len(allowed()) > 0)
+	return verdict(isOpen())
 }
+
+func isOpen() bool { return !closed.Load() && len(allowed()) > 0 }
 
 func verdict(ok bool) (float64, any) {
 	if ok {

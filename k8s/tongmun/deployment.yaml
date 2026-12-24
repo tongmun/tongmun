@@ -1,7 +1,7 @@
 # Secret은 이 매니페스트에 없다. README의 절차로 한 번만 만든다.
 #   tongmun-db  : pgpass(통문 계정의 PostgreSQL 비밀번호 파일), password
 #   tongmun-tls : tls.crt, tls.key(서버 인증서), client-ca.crt(토문 인증서를 발급한 CA)
-#   tongmun-login : https 문의 로그인 설정. 열쇠 이름은 환경변수 이름과 같다. 없으면 로그인만 닫힌다.
+#   tongmun-login : https 문의 로그인 설정. 열쇠 이름은 환경변수 이름과 같다. 없으면 로그인이 닫히고 로그인으로 받은 키도 막힌다.
 #                   TONGMUN_JWT_SECRET, TONGMUN_MFA_KEY, TONGMUN_OIDC_CLIENT_ID,
 #                   TONGMUN_OIDC_CLIENT_SECRET, TONGMUN_OIDC_REDIRECT_URL, TONGMUN_OIDC_ALLOWED_EMAILS
 apiVersion: apps/v1

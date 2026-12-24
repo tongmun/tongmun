@@ -161,6 +161,7 @@ func lock(ctx context.Context, tx pgx.Tx, instance string) error {
 // 접속 후 승인 행이 바뀌면 새 요청에는 재인증이 필요하다.
 func authenticate(ctx context.Context, tx pgx.Tx, instance string, acred credential) (approval, error) {
 	var a approval
+	var s standing
 	if acred.cert != "" && !time.Now().Before(acred.until) {
 		return a, nil
 	}
@@ -168,18 +169,18 @@ func authenticate(ctx context.Context, tx pgx.Tx, instance string, acred credent
 		return a, err
 	}
 	err := tx.QueryRow(ctx, `
-		SELECT publish, subscribe, revoked_at IS NULL AND expires_at > clock_timestamp(),
-		       CASE WHEN isfinite(expires_at) THEN expires_at END
+		SELECT publish, subscribe, CASE WHEN isfinite(expires_at) THEN expires_at END, `+standingColumns+`
 		FROM tongmun.approvals
 		WHERE instance = $4 AND xmin::text=$5 AND `+matchCredential, acred.hash, acred.uri, acred.cert, instance, acred.revision).
-		Scan(&a.publish, &a.subscribe, &a.valid, &a.expires)
+		Scan(append([]any{&a.publish, &a.subscribe, &a.expires}, s.fields()...)...)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return approval{}, nil
 	}
 	if err != nil {
 		return approval{}, err
 	}
-	return a, err
+	a.valid = s.live()
+	return a, nil
 }
 
 func transact(ctx context.Context, db *pgxpool.Pool, fn func(pgx.Tx) error) (err error) {

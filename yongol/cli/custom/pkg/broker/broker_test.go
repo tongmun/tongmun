@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -33,6 +34,9 @@ var (
 
 func TestMain(m *testing.M) {
 	gin.SetMode(gin.TestMode)
+	unset = ownerAllowed
+	allowOnly("e")
+	AdmitOwners(func(email string) bool { return slices.Contains(*allowList.Load(), email) })
 	os.Exit(withPostgres(m))
 }
 
