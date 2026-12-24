@@ -47,6 +47,9 @@ spec:
               value: /run/tongmun/tls/tls.key
             - name: TONGMUN_CLIENT_CA
               value: /run/tongmun/tls/client-ca.crt
+            # 아래 메모리 상한보다 작게 잡아 Go가 상한에 닿기 전에 메모리를 치우게 한다. 상한을 바꾸면 함께 바꾼다.
+            - name: GOMEMLIMIT
+              value: 90MiB
             - name: PGHOST
               value: postgres.postgres.svc
             - name: PGPORT

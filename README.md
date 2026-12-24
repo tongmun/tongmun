@@ -40,7 +40,7 @@
 
 [용골 CLI](https://github.com/park-jun-woo/yongol)의 설치 안내에 따라 `yongl`과 로컬 Tangine 의존성을 준비한다. 서버를 실행하려면 별도로 PostgreSQL 데이터베이스가 필요하다. SDK만 사용할 때는 서버를 빌드할 필요가 없다.
 
-다음 명령은 저장소 루트에서 실행한다. 생성 대상 `artifacts`는 비워 둔다. 용골이 만드는 `go.mod`에 로컬 모듈 경로가 들어갈 수 있으므로 작업 환경을 옮기면 다시 생성한다. 외부 로그인(OIDC)과 2단계 인증(TOTP)을 생성하고, 키를 본문보다 먼저 확인하는(OpenAPI의 `bearerFormat: tmk1_`을 아는) 용골이 필요하다. 1.0.2에는 이 기능이 없다. Go는 1.27.5로 확인했다.
+다음 명령은 저장소 루트에서 실행한다. 생성 대상 `artifacts`는 비워 둔다. 용골이 만드는 `go.mod`에 로컬 모듈 경로가 들어갈 수 있으므로 작업 환경을 옮기면 다시 생성한다. 외부 로그인(OIDC)과 2단계 인증(TOTP)을 생성하고, 키를 본문보다 먼저 확인하는(OpenAPI의 `bearerFormat: tmk1_`을 아는) 용골이 필요하다. wss 문의 WebSocket 서버도 용골이 생성하므로, 접속 전 승인과 배달을 프로젝트가 걸 수 있는(`serve.OnListen`, `async.Hub.OnUpgrade`) 판이어야 한다. 1.0.2에는 이 기능이 없다. Go는 1.27.5로 확인했다.
 
 ```sh
 yongl check yongol
@@ -68,7 +68,7 @@ export TONGMUN_CLIENT_CA=/run/tongmun/client-ca.pem
 
 **8444는 믿는 망에만 연다.** 메시지 작업은 본문을 읽기 전에 키를 확인한다. 키가 없거나 틀리면 본문을 읽지 않고 401로 답한다. 다만 로그인 작업은 키 없이 부르고, 횟수 제한은 주소마다 센다. 여러 주소에서 한꺼번에 청하면 기다리는 청의 자리가 차서 새 로그인이 막힐 수 있다. 이미 발급한 키와 wss는 그대로 돈다. Kubernetes에서는 [따로 켜야](#https-문을-밖으로-열기) 밖에서 닿는다.
 
-https 문의 로그인 설정은 다음 여섯이다. **모두 넣거나 모두 비운다.** 모두 비우면 로그인만 닫힌다(503). wss와 이미 발급한 키는 그대로 쓸 수 있다. 일부만 넣으면 서버가 시작하지 않는다. 허용 전자우편만 비면 시작은 하지만 로그인은 닫힌다.
+https 문의 로그인 설정은 다음 여섯이다. **모두 넣거나 모두 비운다.** 모두 비우면 로그인만 닫힌다(503). wss와 이미 발급한 키는 그대로 쓸 수 있다. 일부만 넣으면 루프백 평문 `ws`로 띄워도 서버가 시작하지 않는다. 허용 전자우편만 비면 시작은 하지만 로그인은 닫힌다.
 
 | 환경변수 | 값 |
 |---|---|
@@ -455,10 +455,19 @@ Authorization: Bearer <인스턴스별 고유 토큰>
 - 가령 `spiffe://tongmun.test/tongmun/office-a`를 승인한 인스턴스가 `office-a`라면 그 인증서로 `office-b`를 등록할 수 없다. URI는 조직에서 정하며 이 값은 시험용 예시다.
 - 단말 키를 분실했다면 서버의 승인을 즉시 철회한다. 새 인증서 발급만으로 이전 인증서의 권한이 사라지지는 않는다.
 - 권한이 철회되거나 인증이 만료되면 서버가 세션을 닫는다. 새 자격 증명을 받기 전까지 독립 업무만 계속한다.
+- 서버는 조용한 연결에 30초마다 핑을 보내고, 75초 동안 아무것도 오지 않으면 끊는다. WebSocket 라이브러리가 퐁을 자동으로 답하게 둔다.
+
+서버가 먼저 닫을 때의 닫기 부호는 다음과 같다. 부호 없이 끊길 수도 있으므로 토문은 모두 끊김으로 다룬다.
+
+| 부호 | 뜻 |
+|---|---|
+| 1001 | 서버가 끝난다. 처리 중인 요청의 응답은 먼저 보낸다 |
+| 1008 | 승인이 끊기거나 만료되거나 바뀌었다. 또는 같은 이름의 새 접속이 왔다 |
+| 1009 | 메시지가 1 MiB를 넘었다. `error`는 보내지 않는다 |
 
 ### 메시지 형식
 
-WebSocket 텍스트 메시지 하나에 UTF-8 JSON 객체 하나를 담는다. 메시지는 최대 1 MiB(1,048,576바이트)다. 발행은 구독자에게 갈 `delivery`로 바꾼 크기도 1 MiB 안이어야 한다. `delivery`는 HTML 문자(`<`, `>`, `&`)를 이스케이프하지 않은 JSON으로 잰다. 모든 객체에는 문자열 `type`과 숫자 `version`이 있고, `version`은 `1`이다.
+WebSocket 텍스트 메시지 하나에 UTF-8 JSON 객체 하나를 담는다. 메시지는 최대 1 MiB(1,048,576바이트)다. 발행은 구독자에게 갈 `delivery`로 바꾼 크기도 1 MiB 안이어야 한다. `delivery`는 HTML 문자(`<`, `>`, `&`)를 이스케이프하지 않은 JSON으로 잰다. 모든 객체에는 문자열 `type`과 숫자 `version`이 있고, `version`은 `1`이다. 키의 순서는 정하지 않는다. 서버는 `payload`를 발행자가 적은 글자 그대로 배달한다(토큰 사이의 공백만 뺀다).
 
 | 보내는 쪽 | `type` | 그 밖의 필드 | 성공 응답 |
 |---|---|---|---|
@@ -635,7 +644,7 @@ Go SDK는 이 표의 wss `code`와 `버전 다름`, `모르는 종류`를 오류
 
 | 항목 | 정할 것 |
 |---|---|
-| 인증 실패 | WebSocket을 열기 전에 거절할 때의 HTTP 상태 코드 |
+| 인증 실패 | WebSocket을 열기 전에 거절할 때의 HTTP 상태 코드. 지금 서버는 승인되지 않았으면 401, `Origin`이 있거나 경로가 `/ws`가 아니면 404, 받을 수 있는 연결을 넘으면 503이다 |
 | 재접속 | 토문이 스스로 다시 접속할지, 접속 간격과 응답 제한 시간 |
 | 설정 | 각 토문의 연결 명령과 설정 방식. Go 공용 세션은 위 환경변수를 사용한다. |
 
@@ -785,12 +794,12 @@ Authorization: Bearer tmk1_…
 | `yongol/cli/features.yaml` | 기능과 작업 목록 |
 | `yongol/cli/api/opencli.yaml` | `tongmun serve`와 `tongmun check`의 명령 명세와 도움말 |
 | `yongol/cli/api/openapi.yaml` | https 문의 명세 |
-| `yongol/cli/api/asyncapi.yaml` | wss 문의 명세 |
+| `yongol/cli/api/asyncapi.yaml` | wss 문의 명세. 소켓을 다루는 서버 코드를 여기서 생성한다 |
 | `yongol/cli/services/login/`, `yongol/cli/custom/pkg/login/` | 로그인 업무와 화면 |
 | `yongol/dbs/main/` | 표와 질의 |
-| `yongol/cli/services/message/Serve.md` | 중개 서버 실행 업무 |
+| `yongol/cli/services/message/` | 중개 서버 실행(`Serve`), wss로 온 등록·해제·발행·수신 확인, https의 메시지 작업 |
 | `yongol/cli/services/policy/` | 접속·등록·발행·전달 정책 |
-| `yongol/cli/custom/pkg/broker/` | 두 문의 메시지 처리와 PostgreSQL 입출력, 서버 시험 |
+| `yongol/cli/custom/pkg/broker/` | 두 문이 함께 쓰는 승인·저장·배달, wss 연결의 상태, 서버 시험 |
 | `go/pkg/tongmun/` | 독립 Go SDK와 합성 서버 시험. 모듈 루트는 `go/`다. `session.go`는 공용 세션, `lock_*.go`는 운영체제별 파일 잠금 |
 | `yongol/cli/services/app/Check.md` | `tongmun check`의 업무 명세(Tangdown) |
 
