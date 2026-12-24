@@ -596,7 +596,7 @@ func TestSessionStatusWithOlderServer(t *testing.T) {
 		if f := srv.next(t, "ack"); f["id"] != id { // 답을 다시 보내지 않고 바로 확인한다
 			t.Errorf("ack = %v", f)
 		}
-		if err := take(t, "warn", warned); !strings.Contains(err.Error(), "상태를 답하지 못함") {
+		if err := take(t, "warn", warned); !strings.Contains(err.Error(), "상태를 답하지 못함") || !strings.Contains(err.Error(), "요청 형식 오류") {
 			t.Errorf("warn = %v", err)
 		}
 	}

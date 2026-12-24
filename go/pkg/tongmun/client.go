@@ -49,6 +49,13 @@ var (
 	// 오류에 옮겨도 되는 거절 코드의 꼴이다. 문장이 오면 숨긴다.
 	codePattern = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
 
+	// 통문 서버의 거절 코드다. 문장 꼴이지만 고정된 값이라 가리지 않는다.
+	knownCodes = map[string]bool{
+		"요청 형식 오류": true, "인증 안 됨": true, "버전 다름": true, "모르는 종류": true, "본인 아님": true,
+		"발행 주제 권한 없음": true, "구독 주제 권한 없음": true, "등록 전 요청": true, "등록 안 된 발행 주제": true,
+		"허용 안 된 발행 주제": true, "발행 내용 충돌": true, "확인할 배달 없음": true, "답할 요청 없음": true,
+	}
+
 	// RFC 6750의 b64token. 헤더에 넣을 수 없는 글자를 접속 전에 거른다.
 	tokenPattern = regexp.MustCompile(`^[A-Za-z0-9._~+/-]+=*$`)
 )
@@ -250,6 +257,10 @@ func (c *Client) publish(ctx context.Context, m Message, replyTo *messageRef) er
 	})
 	if err != nil {
 		return err
+	}
+	// 서버는 구독자에게 보낼 delivery의 크기로 잰다. type의 글자 수만 다르다.
+	if len(data)+len("delivery")-len("publish") > maxMessageBytes {
+		return errTooBig
 	}
 	return c.request(ctx, data, pendingRequest{
 		reply: "accepted", instance: c.instance, key: messageKey{m.Publisher, m.ID},
@@ -477,6 +488,9 @@ func (c *Client) settle(f inboundFrame) error {
 
 // safeCode는 서버가 돌려준 토큰, 인스턴스, 접속 정보나 문장을 오류에서 가린다.
 func (c *Client) safeCode(code string) string {
+	if knownCodes[code] {
+		return code
+	}
 	if !codePattern.MatchString(code) {
 		return "(숨김)"
 	}
