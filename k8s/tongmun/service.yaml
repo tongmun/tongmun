@@ -1,7 +1,5 @@
 # 클러스터 안: wss://tongmun.tongmun.svc:8443/ws
-#              https://tongmun.tongmun.svc:8444
 # 클러스터 밖: wss://<노드 주소>:30843/ws
-#              https://<노드 주소>:30845
 # TLS는 통문 파드까지 그대로 간다.
 apiVersion: v1
 kind: Service
@@ -18,7 +16,21 @@ spec:
       port: 8443
       targetPort: wss
       nodePort: 30843
+---
+# https 문. 클러스터 안에서만 닿는다: https://tongmun-https.tongmun.svc:8444
+# 밖으로 여는 것은 ../tongmun-https가 한다.
+# NodePort 서비스는 자기 포트를 모두 노드에 연다. 하나만 안에 남길 수 없어 서비스를 나눴다.
+apiVersion: v1
+kind: Service
+metadata:
+  name: tongmun-https
+  labels:
+    app.kubernetes.io/name: tongmun
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: tongmun
+  ports:
     - name: https
       port: 8444
       targetPort: https
-      nodePort: 30845

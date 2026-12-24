@@ -1,0 +1,30 @@
+# k8s/tongmun에 https 문의 바깥 길(NodePort 30845)을 더한다. 운영자가 알고 켤 때만 k8s/tongmun 대신 이것을 올린다.
+# 닫으려면 k8s/tongmun을 다시 올린다. 켜기 전에 README의 "https 문을 밖으로 열기"를 읽는다.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../tongmun
+patches:
+  # Local이라야 통문이 보는 출발 주소가 노드의 주소로 바뀌지 않는다. 횟수 제한이 출발 주소마다 세기 때문이다.
+  # 대신 통문 파드가 도는 노드의 주소로만 들어온다.
+  - patch: |-
+      apiVersion: v1
+      kind: Service
+      metadata:
+        name: tongmun-https
+        namespace: tongmun
+      spec:
+        type: NodePort
+        externalTrafficPolicy: Local
+        ports:
+          - port: 8444
+            nodePort: 30845
+  - target:
+      kind: NetworkPolicy
+      name: tongmun
+    patch: |-
+      - op: test
+        path: /spec/ingress/1/ports/0/port
+        value: 8444
+      - op: remove
+        path: /spec/ingress/1/from

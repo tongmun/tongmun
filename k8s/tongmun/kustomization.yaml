@@ -4,8 +4,10 @@ namespace: tongmun
 resources:
   - namespace.yaml
   - service.yaml
+  - networkpolicy.yaml
   - deployment.yaml
-# 이미지를 둔 저장소에 맞춰 newName과 newTag를 바꾼다.
+# 올리기 전에 newTag 줄을 "digest: sha256:…"로 바꾼다. 다이제스트는 docker push의 마지막 줄에 나온다(README의 "이미지 만들기와 고정").
+# 바꾸지 않으면 새로 만든 이미지가 아니라 0.1.1 이미지가 뜬다. 다른 저장소를 쓰면 newName도 바꾼다.
 images:
   - name: tongmun
     newName: localhost:30500/tongmun
