@@ -1,0 +1,205 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>통문 로그인</title>
+<style>
+body { max-width: 36rem; margin: 2rem auto; padding: 0 1rem; font: 1rem/1.6 system-ui, sans-serif; color: #1a1a1a; background: #fff; }
+[hidden] { display: none; }
+input, button, a.go { font: inherit; padding: .5rem .9rem; border: 1px solid #767676; border-radius: .4rem; }
+button, a.go { display: inline-block; background: #f2f2f2; color: inherit; text-decoration: none; cursor: pointer; }
+dt { font-weight: 600; }
+dd { margin: 0 0 .7rem; }
+.value { overflow-wrap: anywhere; unicode-bidi: isolate; }
+#code { font-size: 1.6rem; letter-spacing: .1em; }
+#notice { font-weight: 600; }
+</style>
+</head>
+<body>
+<h1>통문 로그인</h1>
+<p id="notice" role="status"></p>
+<section id="ask">
+<form id="ask-form">
+<p><label>명령의 화면에 나온 확인 코드<br><input id="ask-code" autocomplete="off" maxlength="9" required></label></p>
+<button>구글로 로그인</button>
+</form>
+</section>
+<section id="setup" hidden>
+<p>처음 로그인했습니다. 인증 앱에 아래 비밀을 등록하세요.</p>
+<p>비밀: <code id="secret" class="value"></code></p>
+<p><a id="otpauth">이 기기의 인증 앱에서 열기</a></p>
+</section>
+<section id="totp" hidden>
+<form id="totp-form">
+<p><label><span id="totp-label">인증 앱의 코드</span><br><input id="totp-code" autocomplete="one-time-code" maxlength="32" required></label></p>
+<button>확인</button>
+<button type="button" id="backup" hidden>복구 코드로 하기</button>
+</form>
+</section>
+<section id="codes" hidden>
+<p>복구 코드입니다. 지금 한 번만 보입니다. 안전한 곳에 적어 두세요.</p>
+<ul id="code-list"></ul>
+<button id="codes-done">적어 두었습니다</button>
+</section>
+<section id="request" hidden>
+<p>방금 내가 실행한 명령의 청인지 확인하세요. 확인 코드가 명령의 화면과 다르거나 내가 실행하지 않았으면 거절하세요.</p>
+<dl>
+<dt>확인 코드</dt><dd id="code" class="value"></dd>
+<dt>키 이름</dt><dd id="name" class="value"></dd>
+<dt>발행할 주제</dt><dd id="publish"></dd>
+<dt>받을 주제</dt><dd id="subscribe"></dd>
+</dl>
+<button id="approve">허락</button>
+<button id="deny">거절</button>
+</section>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const saved = "tongmun-user-code";
+// 토큰은 이 변수에만 둔다. 쿠키가 아니므로 다른 사이트가 대신 보낼 수 없다.
+let token = "", check = "";
+
+const say = text => { $("notice").textContent = text; };
+const show = (...ids) => {
+  for (const id of ["ask", "setup", "totp", "codes", "request"]) $(id).hidden = !ids.includes(id);
+};
+// 보이지 않거나 글의 방향을 바꾸는 글자는 번호로 드러낸다. 이름을 속여 보이지 못하게 한다.
+const plain = text => text.replace(/[\p{C}\p{Z}]/gu, c => c === " " ? c : "\\u{" + c.codePointAt(0).toString(16) + "}");
+
+async function call(method, path, body) {
+  const headers = {};
+  if (token) headers.Authorization = "Bearer " + token;
+  if (body) headers["Content-Type"] = "application/json";
+  let res;
+  try {
+    res = await fetch(path, { method, headers, body: body && JSON.stringify(body), cache: "no-store" });
+  } catch {
+    throw new Error("서버에 닿지 못했습니다. 다시 해 보세요");
+  }
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    if (res.status === 429) throw new Error("요청이 너무 잦습니다. 잠시 뒤에 다시 하세요");
+    throw Object.assign(new Error(data.error || "요청을 처리하지 못했습니다"), { code: data.code });
+  }
+  return data;
+}
+
+// 하는 동안 단추를 막아 같은 일을 두 번 보내지 않는다.
+async function run(work) {
+  const buttons = document.querySelectorAll("button");
+  buttons.forEach(b => { b.disabled = true; });
+  say("");
+  try { await work(); } catch (e) { say(e.message); }
+  buttons.forEach(b => { b.disabled = false; });
+}
+
+function list(id, items) {
+  $(id).replaceChildren(...(items.length ? items : [null]).map(item => {
+    const line = document.createElement("div");
+    line.className = "value";
+    line.textContent = item === null ? "없음" : plain(item);
+    return line;
+  }));
+}
+
+function askCode(path, label) {
+  check = path;
+  $("totp-label").textContent = label;
+  $("totp-code").value = "";
+}
+
+async function open() {
+  const code = sessionStorage.getItem(saved) || "";
+  const req = await call("GET", "/v1/login/requests?user_code=" + encodeURIComponent(code));
+  if (req.status !== "pending") {
+    show();
+    say({ approved: "이미 허락한 청입니다", denied: "이미 거절한 청입니다" }[req.status] || "청이 끝났습니다. 명령을 다시 실행하세요");
+    return;
+  }
+  $("code").textContent = req.user_code;
+  $("name").textContent = plain(req.name);
+  list("publish", req.publish);
+  list("subscribe", req.subscribe);
+  show("request");
+}
+
+// 이 답을 받으면 청은 이미 끝났다. 다시 누를 것이 없다.
+const ended = ["name_taken", "key_used", "already_decided", "expired"];
+
+async function decide(path, done) {
+  try {
+    await call("POST", path, { user_code: $("code").textContent });
+  } catch (e) {
+    if (!ended.includes(e.code)) throw e;
+    done = e.message;
+  }
+  token = "";
+  sessionStorage.removeItem(saved);
+  show();
+  say(done);
+}
+
+$("ask-form").addEventListener("submit", e => {
+  e.preventDefault();
+  const raw = $("ask-code").value.toUpperCase().replace(/[^A-Z]/g, "");
+  sessionStorage.setItem(saved, raw.slice(0, 4) + "-" + raw.slice(4));
+  location.assign("/v1/login/start");
+});
+$("totp-form").addEventListener("submit", e => {
+  e.preventDefault();
+  run(async () => {
+    const got = await call("POST", check, { code: $("totp-code").value.trim() });
+    token = got.access_token;
+    if (!got.backup_codes) return open();
+    $("code-list").replaceChildren(...got.backup_codes.map(code => {
+      const line = document.createElement("li");
+      line.textContent = code;
+      return line;
+    }));
+    show("codes");
+  });
+});
+$("backup").addEventListener("click", () => {
+  askCode("/v1/login/totp/backup", "복구 코드");
+  $("backup").hidden = true;
+});
+$("codes-done").addEventListener("click", () => run(async () => {
+  $("code-list").replaceChildren();
+  await open();
+}));
+$("approve").addEventListener("click", () => run(() => decide("/v1/login/approve", "허락했습니다. 이 창을 닫아도 됩니다")));
+$("deny").addEventListener("click", () => run(() => decide("/v1/login/deny", "거절했습니다. 이 창을 닫아도 됩니다")));
+
+const query = new URLSearchParams(location.search);
+// 구글이 준 코드가 주소와 방문 기록에 남지 않게 한다.
+history.replaceState(null, "", location.pathname);
+if (query.has("state")) {
+  show();
+  run(async () => {
+    try {
+      const got = await call("POST", "/v1/login/finish", { code: query.get("code") || "", state: query.get("state") });
+      token = got.token;
+      if (got.next === "mfa_setup") {
+        const totp = await call("POST", "/v1/login/totp");
+        $("secret").textContent = totp.secret;
+        if (totp.otpauth_uri.startsWith("otpauth://")) $("otpauth").href = totp.otpauth_uri;
+        askCode("/v1/login/totp/confirm", "인증 앱에 나온 코드");
+        show("setup", "totp");
+      } else {
+        askCode("/v1/login/totp/verify", "인증 앱의 코드");
+        $("backup").hidden = false;
+        show("totp");
+      }
+    } catch (e) {
+      $("ask-code").value = sessionStorage.getItem(saved) || "";
+      show("ask");
+      throw e;
+    }
+  });
+} else {
+  $("ask-code").value = query.get("user_code") || "";
+}
+</script>
+</body>
+</html>

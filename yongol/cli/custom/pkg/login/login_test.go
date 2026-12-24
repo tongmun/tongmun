@@ -1,0 +1,106 @@
+package login
+
+import (
+	"os"
+	"strings"
+	"testing"
+
+	tm "github.com/tangine/tangine/go/pkg/tangine"
+)
+
+func clearSettings(t *testing.T) {
+	closed.Store(false)
+	t.Cleanup(func() { closed.Store(false) })
+	for _, name := range append([]string{emailsEnv}, startEnvs...) {
+		t.Setenv(name, "")
+	}
+}
+
+func isOpen() bool { v, _ := Open(nil, nil); return v > 0 }
+
+func TestPrepareClosesWithoutSettings(t *testing.T) {
+	clearSettings(t)
+	if err := Prepare(nil, nil); err != nil || isOpen() {
+		t.Fatalf("설정이 없는데 열렸다: %v", err)
+	}
+	for _, name := range startEnvs {
+		if len(os.Getenv(name)) != 64 {
+			t.Errorf("%s가 채워지지 않았다", name)
+		}
+	}
+	// 채운 값은 난수라 나중에 이메일이 들어와도 닫힌 채여야 한다.
+	t.Setenv(emailsEnv, "a@example.com")
+	if isOpen() {
+		t.Error("닫은 로그인이 다시 열렸다")
+	}
+}
+
+func TestPrepareKeepsPartialSettings(t *testing.T) {
+	clearSettings(t)
+	t.Setenv(emailsEnv, "a@example.com")
+	if err := Prepare(nil, nil); err != nil || closed.Load() || os.Getenv("TONGMUN_JWT_SECRET") != "" {
+		t.Fatalf("일부만 있는 설정을 채웠다: %v", err)
+	}
+	for raw, good := range map[string]bool{
+		"https://tongmun.example/v1/login": true, "https://tongmun.example:8444/v1/login": true,
+		"http://tongmun.example/v1/login": false, "https://tongmun.example/": false,
+		"https://tongmun.example/v1/login?x=1": false, "https://u@tongmun.example/v1/login": false,
+	} {
+		t.Setenv(redirectEnv, raw)
+		if err := Prepare(nil, nil); (err == nil) != good {
+			t.Errorf("%s: %v", raw, err)
+		}
+	}
+}
+
+func TestOpenNeedsAllowedEmail(t *testing.T) {
+	clearSettings(t)
+	for list, want := range map[string]bool{"": false, " , ": false, "a@example.com, B@example.com": true} {
+		t.Setenv(emailsEnv, list)
+		if isOpen() != want {
+			t.Errorf("%q: %v", list, !want)
+		}
+	}
+	if lower("\u212aA@x") != "\u212aa@x" {
+		t.Error("ASCII가 아닌 글자를 바꿨다")
+	}
+}
+
+func TestWellFormed(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		subs any
+		want bool
+	}{
+		{"desk", []any{"a.b"}, true}, {"한글 이름", []any{}, true},
+		{"", []any{}, false}, {" desk", []any{}, false}, {"a\nb", []any{}, false}, {"a\x00b", []any{}, false},
+		{strings.Repeat("가", 86), []any{}, false}, {"desk", []any{"a "}, false}, {"desk", []any{1}, false}, {"desk", nil, false},
+	} {
+		b := tm.Backing{tm.InSpec{Name: "name", Value: c.name}, tm.InSpec{Name: "publish", Value: []any{}}, tm.InSpec{Name: "subscribe", Value: c.subs}}
+		if v, _ := WellFormed(tm.NewContext(), b); (v > 0) != c.want {
+			t.Errorf("%q %v: %v", c.name, c.subs, v)
+		}
+	}
+}
+
+func TestUserCode(t *testing.T) {
+	seen := map[string]bool{}
+	for range 1000 {
+		code := userCode()
+		if len(code) != 9 || code[4] != '-' || strings.Trim(code, codeLetters+"-") != "" || seen[code] {
+			t.Fatalf("확인 코드가 틀렸거나 겹쳤다: %s", code)
+		}
+		seen[code] = true
+	}
+}
+
+func TestPagePolicy(t *testing.T) {
+	if strings.Count(page, "<script") != 1 || strings.Count(page, "<style") != 1 || strings.Contains(page, "innerHTML") || strings.Contains(page, " style=") {
+		t.Error("화면에 정책이 막는 것이나 HTML을 그대로 넣는 곳이 있다")
+	}
+	for _, want := range []string{"default-src 'none'", "frame-ancestors 'none'", "form-action 'none'"} {
+		if !strings.Contains(pagePolicy, want) {
+			t.Errorf("정책에 %s가 없다", want)
+		}
+	}
+}

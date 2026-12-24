@@ -11,6 +11,8 @@ info:
     메시지 작업은 모두 Authorization: Bearer tmk1_<난수 32바이트의 base64url, 채움 문자 없이 43자>를 요구한다.
     용골의 bearer 스킴은 JWT만 받으므로 security를 비워 적고, 키는 broker가 승인 목록과 대조한다.
     키가 없거나, 끊겼거나, 만료됐으면 401이다.
+security:
+  - bearerAuth: []
 tags:
   - name: message
   - name: login
@@ -112,16 +114,252 @@ paths:
         "400": {$ref: '#/components/responses/Error'}
         "401": {$ref: '#/components/responses/Error'}
         "404": {$ref: '#/components/responses/Error'}
+  /v1/login/requests:
+    post:
+      operationId: StartLogin
+      tags: [login]
+      summary: 키 발급을 청한다.
+      description: |
+        명령이 키를 만들고 그 SHA-256(소문자 16진수)만 보낸다. 키 원문은 보내지 않는다.
+        통문은 청을 저장하고, 사람이 브라우저로 열 주소와 화면에서 대조할 확인 코드를 돌려준다.
+        청은 expires_at에 끝난다. 사람이 허락하기 전에는 아무 권한도 생기지 않는다.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/LoginRequest'}
+      responses:
+        "200":
+          description: 청을 저장했다.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/LoginStarted'}
+        "400": {$ref: '#/components/responses/Error'}
+        "413": {$ref: '#/components/responses/Error'}
+        "429": {$ref: '#/components/responses/Error'}
+        "503": {$ref: '#/components/responses/Error'}
+    get:
+      operationId: ShowLogin
+      tags: [login]
+      summary: 확인 코드로 청의 내용을 본다. 2단계 인증을 마친 사람만 본다.
+      parameters:
+        - {name: user_code, in: query, required: true, schema: {type: string, minLength: 1, maxLength: 32}}
+      responses:
+        "200":
+          description: 청의 내용과 지금 상태.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/LoginView'}
+        "400": {$ref: '#/components/responses/Error'}
+        "401": {$ref: '#/components/responses/Error'}
+        "403": {$ref: '#/components/responses/Error'}
+        "404": {$ref: '#/components/responses/Error'}
+        "429": {$ref: '#/components/responses/Error'}
+        "503": {$ref: '#/components/responses/Error'}
+  /v1/login/poll:
+    post:
+      operationId: PollLogin
+      tags: [login]
+      summary: 청이 허락됐는지 묻는다.
+      description: |
+        request_id는 청한 명령만 안다. 주소에 싣지 않고 본문으로 보낸다.
+        approved면 청할 때 보낸 해시의 키가 그 이름으로 살아 있다. 통문은 키를 돌려주지 않는다(가진 적이 없다).
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [request_id]
+              properties:
+                request_id: {type: string, minLength: 1, maxLength: 256}
+      responses:
+        "200":
+          description: 청의 지금 상태.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/LoginState'}
+        "400": {$ref: '#/components/responses/Error'}
+        "404": {$ref: '#/components/responses/Error'}
+        "429": {$ref: '#/components/responses/Error'}
+  /v1/login:
+    get:
+      operationId: LoginPage
+      tags: [login]
+      summary: 사람이 브라우저로 여는 로그인 화면. verification_url이고 구글이 되돌려 보내는 주소다.
+      security: []
+      responses:
+        "200":
+          description: 화면.
+          content:
+            text/html:
+              schema: {type: string}
+        "503": {$ref: '#/components/responses/Error'}
   /v1/login/start:
     get:
       operationId: Login
       tags: [login]
+      summary: 구글 로그인으로 보낸다.
       security: []
-      summary: 사람의 로그인을 시작한다. 아직 열지 않았다.
       responses:
+        "302":
+          description: 구글로 간다.
+          headers:
+            Location: {schema: {type: string}}
+        "429": {$ref: '#/components/responses/Error'}
+        "502": {$ref: '#/components/responses/Error'}
+        "503": {$ref: '#/components/responses/Error'}
+  /v1/login/finish:
+    post:
+      operationId: FinishLogin
+      tags: [login]
+      summary: 구글이 돌려준 값으로 로그인을 마치고 2단계 인증으로 넘어간다.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/GoogleAnswer'}
+      responses:
+        "200":
+          description: 다음 단계와 그 단계에만 쓰는 토큰.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SignedIn'}
+        "400": {$ref: '#/components/responses/Error'}
+        "401": {$ref: '#/components/responses/Error'}
+        "429": {$ref: '#/components/responses/Error'}
+        "502": {$ref: '#/components/responses/Error'}
+        "503": {$ref: '#/components/responses/Error'}
+  /v1/login/totp:
+    post:
+      operationId: StartTotp
+      tags: [login]
+      summary: 인증 앱 등록을 시작한다.
+      x-yongol-token-type: mfa_setup
+      responses:
+        "200":
+          description: 인증 앱에 넣을 비밀. 한 번만 나온다.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/TotpSecret'}
+        "401": {$ref: '#/components/responses/Error'}
+        "409": {$ref: '#/components/responses/Error'}
+        "429": {$ref: '#/components/responses/Error'}
+  /v1/login/totp/confirm:
+    post:
+      operationId: ConfirmTotp
+      tags: [login]
+      summary: 인증 앱의 첫 코드로 등록을 마친다.
+      x-yongol-token-type: mfa_setup
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/SecondCode'}
+      responses:
+        "200":
+          description: 복구 코드와 청을 정할 수 있는 토큰.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Enrolled'}
+        "400": {$ref: '#/components/responses/Error'}
+        "401": {$ref: '#/components/responses/Error'}
+        "429": {$ref: '#/components/responses/Error'}
+  /v1/login/totp/verify:
+    post:
+      operationId: VerifyTotp
+      tags: [login]
+      summary: 인증 앱의 코드로 로그인을 마친다.
+      x-yongol-token-type: mfa_pending
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/SecondCode'}
+      responses:
+        "200":
+          description: 청을 정할 수 있는 토큰.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Session'}
+        "400": {$ref: '#/components/responses/Error'}
+        "401": {$ref: '#/components/responses/Error'}
+        "429": {$ref: '#/components/responses/Error'}
+  /v1/login/totp/backup:
+    post:
+      operationId: UseBackupCode
+      tags: [login]
+      summary: 복구 코드로 로그인을 마친다.
+      x-yongol-token-type: mfa_pending
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/SecondCode'}
+      responses:
+        "200":
+          description: 청을 정할 수 있는 토큰.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Session'}
+        "400": {$ref: '#/components/responses/Error'}
+        "401": {$ref: '#/components/responses/Error'}
+        "429": {$ref: '#/components/responses/Error'}
+  /v1/login/approve:
+    post:
+      operationId: ApproveLogin
+      tags: [login]
+      summary: 청을 허락한다. 이때 키가 생긴다.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/LoginChoice'}
+      responses:
+        "200":
+          description: 정한 상태.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/LoginState'}
+        "400": {$ref: '#/components/responses/Error'}
+        "401": {$ref: '#/components/responses/Error'}
+        "403": {$ref: '#/components/responses/Error'}
+        "404": {$ref: '#/components/responses/Error'}
+        "409": {$ref: '#/components/responses/Error'}
+        "429": {$ref: '#/components/responses/Error'}
+        "503": {$ref: '#/components/responses/Error'}
+  /v1/login/deny:
+    post:
+      operationId: DenyLogin
+      tags: [login]
+      summary: 청을 거절한다.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/LoginChoice'}
+      responses:
+        "200":
+          description: 정한 상태.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/LoginState'}
+        "400": {$ref: '#/components/responses/Error'}
+        "401": {$ref: '#/components/responses/Error'}
+        "403": {$ref: '#/components/responses/Error'}
+        "404": {$ref: '#/components/responses/Error'}
+        "409": {$ref: '#/components/responses/Error'}
         "429": {$ref: '#/components/responses/Error'}
         "503": {$ref: '#/components/responses/Error'}
 components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      description: 로그인 화면이 쓰는 짧은 토큰이다. 메시지 작업의 키(tmk1_)와 다르다.
   responses:
     Error:
       description: 거절. code가 사유다.
@@ -211,3 +449,113 @@ components:
         error:
           description: 사람이 읽는 설명. 키나 비밀 값을 담지 않는다.
           type: string
+    LoginRequest:
+      type: object
+      required: [name, publish, subscribe, key_hash]
+      properties:
+        name:
+          description: 키의 이름. 통문 기록에 발행자로 남는다.
+          $ref: '#/components/schemas/Name'
+        publish:
+          description: 발행을 허락받으려는 주제. 없으면 빈 배열.
+          type: array
+          uniqueItems: true
+          items: {$ref: '#/components/schemas/Name'}
+        subscribe:
+          description: 수신을 허락받으려는 주제. 없으면 빈 배열.
+          type: array
+          uniqueItems: true
+          items: {$ref: '#/components/schemas/Name'}
+        key_hash:
+          description: 키 문자열 전체(tmk1_ 포함)의 SHA-256. 소문자 16진수.
+          type: string
+          pattern: '^[0-9a-f]{64}$'
+    LoginStarted:
+      type: object
+      required: [request_id, user_code, verification_url, expires_at, interval]
+      properties:
+        request_id:
+          description: 청한 명령만 아는 값. PollLogin에 쓴다.
+          type: string
+        user_code:
+          description: 사람이 명령의 화면과 브라우저 화면에서 대조하는 짧은 코드.
+          type: string
+          maxLength: 32
+        verification_url:
+          description: 사람이 브라우저로 열 주소. 이 문과 같은 주소(스킴, 호스트, 포트)여야 한다.
+          type: string
+          format: uri
+        expires_at: {type: string, format: date-time}
+        interval:
+          description: PollLogin을 다시 묻기 전에 쉴 초.
+          type: integer
+          minimum: 1
+          maximum: 30
+    LoginState:
+      type: object
+      required: [status, name]
+      properties:
+        status:
+          type: string
+          enum: [pending, approved, denied, expired]
+        name: {$ref: '#/components/schemas/Name'}
+    LoginView:
+      type: object
+      required: [user_code, name, publish, subscribe, expires_at, status]
+      properties:
+        user_code: {type: string}
+        name: {$ref: '#/components/schemas/Name'}
+        publish:
+          type: array
+          items: {$ref: '#/components/schemas/Name'}
+        subscribe:
+          type: array
+          items: {$ref: '#/components/schemas/Name'}
+        expires_at: {type: string, format: date-time}
+        status:
+          type: string
+          enum: [pending, approved, denied, expired]
+    LoginChoice:
+      type: object
+      required: [user_code]
+      properties:
+        user_code: {type: string, minLength: 1, maxLength: 32}
+    GoogleAnswer:
+      description: 사람이 취소하면 code가 없다.
+      type: object
+      required: [state]
+      properties:
+        code: {type: string, maxLength: 4096}
+        state: {type: string, maxLength: 256}
+    SignedIn:
+      type: object
+      required: [next, token]
+      properties:
+        next:
+          type: string
+          enum: [mfa_pending, mfa_setup]
+        token: {type: string}
+    SecondCode:
+      type: object
+      required: [code]
+      properties:
+        code: {type: string, minLength: 6, maxLength: 32}
+    TotpSecret:
+      type: object
+      required: [secret, otpauth_uri]
+      properties:
+        secret: {type: string}
+        otpauth_uri: {type: string}
+    Enrolled:
+      type: object
+      required: [backup_codes, access_token]
+      properties:
+        backup_codes:
+          type: array
+          items: {type: string}
+        access_token: {type: string}
+    Session:
+      type: object
+      required: [access_token]
+      properties:
+        access_token: {type: string}

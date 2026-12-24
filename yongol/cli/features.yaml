@@ -33,9 +33,64 @@ features:
         public: true
   - id: login
     name: 키 발급
-    desc: 사람이 로그인해 키 발급 청을 허락하거나 거절한다.
+    desc: 사람이 구글 로그인과 2단계 인증을 거쳐 키 발급 청을 허락하거나 거절한다.
     ops:
+      - op: StartLogin
+        path: POST /v1/login/requests
+        desc: 키 발급을 청한다. 아무 권한도 생기지 않는다.
+        data: {key_requests: CD}
+        public: true
+      - op: PollLogin
+        path: POST /v1/login/poll
+        desc: 청이 허락됐는지 묻는다.
+        data: {key_requests: R}
+        public: true
+      - op: LoginPage
+        path: GET /v1/login
+        desc: 사람이 브라우저로 여는 화면.
+        public: true
       - op: Login
         path: GET /v1/login/start
-        desc: 사람의 로그인을 시작한다.
+        desc: 구글 로그인으로 보낸다.
         public: true
+      - op: FinishLogin
+        path: POST /v1/login/finish
+        desc: 구글 로그인을 마치고 2단계 인증으로 넘긴다. 쓰기는 사용자 한 줄뿐이고 구글의 답을 기다리는 동안 트랜잭션을 열어 두지 않으려고 트랜잭션 없이 한다.
+        data: {users: CU, user_mfa: R}
+        public: true
+        transaction: false
+      - op: StartTotp
+        path: POST /v1/login/totp
+        desc: 인증 앱 등록을 시작한다.
+        data: {user_mfa: CU}
+      - op: ConfirmTotp
+        path: POST /v1/login/totp/confirm
+        desc: 첫 코드로 등록을 마치고 복구 코드를 한 번 보여 준다.
+        data: {user_mfa: RU, mfa_backup_codes: CD}
+      - op: VerifyTotp
+        path: POST /v1/login/totp/verify
+        desc: 인증 앱의 코드로 로그인을 마친다. 거절해도 실패 횟수가 남도록 트랜잭션 없이 한다.
+        data: {user_mfa: RU, users: R}
+        transaction: false
+      - op: UseBackupCode
+        path: POST /v1/login/totp/backup
+        desc: 복구 코드로 로그인을 마친다. 거절해도 실패 횟수가 남도록 트랜잭션 없이 한다.
+        data: {user_mfa: RU, mfa_backup_codes: U, users: R}
+        transaction: false
+      - op: ShowLogin
+        path: GET /v1/login/requests
+        desc: 확인 코드로 청의 이름과 주제를 본다.
+        data: {key_requests: R}
+      - op: ApproveLogin
+        path: POST /v1/login/approve
+        desc: 청을 허락하고 같은 트랜잭션에서 키를 만든다.
+        data: {key_requests: RU, user_mfa: R}
+      - op: DenyLogin
+        path: POST /v1/login/deny
+        desc: 청을 거절한다.
+        data: {key_requests: RU, user_mfa: R}
+tables:
+  users: {name: 사람, has_many: [user_mfa, mfa_backup_codes, key_requests]}
+  user_mfa: {name: 2단계 인증, belongs_to: [users]}
+  mfa_backup_codes: {name: 복구 코드, belongs_to: [users]}
+  key_requests: {name: 키 발급 청, belongs_to: [users]}

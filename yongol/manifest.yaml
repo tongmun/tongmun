@@ -15,8 +15,30 @@ backend:
     secret_env: TONGMUN_JWT_SECRET
     user_table: tongmun.users
     claims: {ID: "id:string", Email: "email:string"}
+    oidc:
+      issuer: https://accounts.google.com
+      client_id_env: TONGMUN_OIDC_CLIENT_ID
+      client_secret_env: TONGMUN_OIDC_CLIENT_SECRET
+      redirect_url_env: TONGMUN_OIDC_REDIRECT_URL
+      allowed_emails_env: TONGMUN_OIDC_ALLOWED_EMAILS
+    mfa:
+      issuer: Tongmun
+      required_roles: [signed]
+      # signed는 역할을 보지 않는다. 검사(MFV-032)가 역할 클레임을 요구해 있는 키를 적었다.
+      role_claim: id
+      encrypt_key_env: TONGMUN_MFA_KEY
   rate_limit:
+    StartLogin: {rate: 10, period: 1m}
+    PollLogin: {rate: 600, period: 1m}
     Login: {rate: 10, period: 1m}
+    FinishLogin: {rate: 10, period: 1m}
+    StartTotp: {rate: 10, period: 1m}
+    ConfirmTotp: {rate: 10, period: 1m}
+    VerifyTotp: {rate: 10, period: 1m}
+    UseBackupCode: {rate: 10, period: 1m}
+    ShowLogin: {rate: 10, period: 1m}
+    ApproveLogin: {rate: 10, period: 1m}
+    DenyLogin: {rate: 10, period: 1m}
   http:
     port: 8444
     body_limit: 1MiB

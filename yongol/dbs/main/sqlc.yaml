@@ -1,0 +1,7 @@
+version: "2"
+sql:
+  - engine: postgresql
+    schema: ["schema", "."]
+    queries: models/login
+    gen:
+      go: {package: db, out: ../../../artifacts/backend/internal/db, sql_package: pgx/v5, emit_json_tags: true}

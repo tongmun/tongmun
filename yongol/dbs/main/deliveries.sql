@@ -1,4 +1,5 @@
 -- pending은 WebSocket 연결에 아직 보내지 않았다는 표시다. https 조회는 보지도 바꾸지도 않는다.
+-- @func-managed
 CREATE TABLE IF NOT EXISTS tongmun.deliveries (
     instance     TEXT NOT NULL REFERENCES tongmun.approvals (instance),
     publisher    TEXT NOT NULL,

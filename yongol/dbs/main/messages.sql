@@ -1,3 +1,4 @@
+-- @func-managed
 CREATE TABLE IF NOT EXISTS tongmun.messages (
     publisher       TEXT NOT NULL REFERENCES tongmun.approvals (instance),
     id              TEXT NOT NULL,
