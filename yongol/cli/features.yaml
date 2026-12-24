@@ -4,7 +4,7 @@ features:
     desc: 일반 토문의 공통 명령 선언을 검사한다. 판정 기준과 구현은 보류했다.
     ops:
       - op: Check
-        path: "tomun check"
+        path: "pajeon check"
         desc: 명세 폴더의 cli/api/opencli.yaml만 읽어 공통 명령의 선언을 검사한다. 보류 중이라 미구현 오류로 끝난다.
         public: true
   - id: message
@@ -12,6 +12,6 @@ features:
     desc: 토문 사이의 업무 메시지를 PostgreSQL에 보존한다.
     ops:
       - op: Serve
-        path: "tomun serve"
+        path: "pajeon serve"
         desc: WebSocket으로 등록·해제·발행·수신 확인 요청을 처리하고 구독자에게 전달한다.
         public: true

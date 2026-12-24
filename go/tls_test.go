@@ -1,4 +1,4 @@
-package tomun
+package pyeonjeon
 
 import (
 	"bytes"
@@ -352,7 +352,7 @@ func TestSecureRequestHasNoAuthorization(t *testing.T) {
 	}
 }
 
-// 합성 서버가 URI SAN을 승인 목록과 대조한다. 실제 SAN의 꼴은 Tomun 서버가 정한다.
+// 합성 서버가 URI SAN을 승인 목록과 대조한다. 실제 SAN의 꼴은 편전 서버가 정한다.
 func TestServerApprovesBySAN(t *testing.T) {
 	const approved = "urn:synthetic:instance:a"
 	ca := newAuthority(t)

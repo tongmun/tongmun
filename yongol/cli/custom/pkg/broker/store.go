@@ -15,15 +15,15 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/tangine/tangine/go/pkg/tangine"
 
-	"tomun/internal/tangdown/cli/services/policy"
+	"pyeonjeon/internal/tangdown/cli/services/policy"
 )
 
 // deliveries.pending은 현재 연결에서 아직 보내지 않은 배달이다. 새 연결의
 // 첫 등록이 미확인 배달을 다시 pending으로 돌린다. delivered_at은 한 번이라도
 // 보냈다는 기록이므로 되돌리지 않는다.
 const schema = `
-CREATE SCHEMA IF NOT EXISTS tomun;
-CREATE TABLE IF NOT EXISTS tomun.approvals (
+CREATE SCHEMA IF NOT EXISTS pyeonjeon;
+CREATE TABLE IF NOT EXISTS pyeonjeon.approvals (
 	instance   text PRIMARY KEY,
 	token_hash text UNIQUE,
  cert_uri text UNIQUE,
@@ -34,14 +34,14 @@ CREATE TABLE IF NOT EXISTS tomun.approvals (
 	publish    text[] NOT NULL,
 	subscribe  text[] NOT NULL
 );
-CREATE TABLE IF NOT EXISTS tomun.registrations (
-	instance      text PRIMARY KEY REFERENCES tomun.approvals (instance),
+CREATE TABLE IF NOT EXISTS pyeonjeon.registrations (
+	instance      text PRIMARY KEY REFERENCES pyeonjeon.approvals (instance),
 	publish       text[] NOT NULL,
 	subscribe     text[] NOT NULL,
 	registered_at timestamptz NOT NULL DEFAULT now()
 );
-CREATE TABLE IF NOT EXISTS tomun.messages (
-	publisher   text NOT NULL REFERENCES tomun.approvals (instance),
+CREATE TABLE IF NOT EXISTS pyeonjeon.messages (
+	publisher   text NOT NULL REFERENCES pyeonjeon.approvals (instance),
 	id          text NOT NULL,
 	seq         bigint GENERATED ALWAYS AS IDENTITY UNIQUE,
 	topic       text NOT NULL,
@@ -51,17 +51,17 @@ CREATE TABLE IF NOT EXISTS tomun.messages (
 	accepted_at timestamptz NOT NULL DEFAULT now(),
 	PRIMARY KEY (publisher, id)
 );
-CREATE TABLE IF NOT EXISTS tomun.deliveries (
-	instance     text NOT NULL REFERENCES tomun.approvals (instance),
+CREATE TABLE IF NOT EXISTS pyeonjeon.deliveries (
+	instance     text NOT NULL REFERENCES pyeonjeon.approvals (instance),
 	publisher    text NOT NULL,
 	id           text NOT NULL,
 	pending      boolean NOT NULL DEFAULT true,
 	delivered_at timestamptz,
 	acked_at     timestamptz,
 	PRIMARY KEY (instance, publisher, id),
-	FOREIGN KEY (publisher, id) REFERENCES tomun.messages (publisher, id)
+	FOREIGN KEY (publisher, id) REFERENCES pyeonjeon.messages (publisher, id)
 );
-CREATE INDEX IF NOT EXISTS deliveries_pending ON tomun.deliveries (instance) WHERE pending;
+CREATE INDEX IF NOT EXISTS deliveries_pending ON pyeonjeon.deliveries (instance) WHERE pending;
 `
 
 type facts = map[string]any
@@ -81,11 +81,11 @@ type approval struct {
 func setup(ctx context.Context, db *pgxpool.Pool) error {
 	return transact(ctx, db, func(tx pgx.Tx) error {
 		// IF NOT EXISTS만으로는 동시에 기동한 서버끼리 충돌할 수 있다.
-		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('tomun.setup'))`); err != nil {
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('pyeonjeon.setup'))`); err != nil {
 			return err
 		}
 		var ready bool
-		if err := tx.QueryRow(ctx, `SELECT to_regclass('tomun.approvals') IS NOT NULL AND to_regclass('tomun.registrations') IS NOT NULL AND to_regclass('tomun.messages') IS NOT NULL AND to_regclass('tomun.deliveries') IS NOT NULL`).Scan(&ready); err != nil || ready {
+		if err := tx.QueryRow(ctx, `SELECT to_regclass('pyeonjeon.approvals') IS NOT NULL AND to_regclass('pyeonjeon.registrations') IS NOT NULL AND to_regclass('pyeonjeon.messages') IS NOT NULL AND to_regclass('pyeonjeon.deliveries') IS NOT NULL`).Scan(&ready); err != nil || ready {
 			return err
 		}
 		_, err := tx.Exec(ctx, schema)
@@ -164,9 +164,9 @@ func next(ctx context.Context, db *pgxpool.Pool, instance string, acred credenti
 		err = tx.QueryRow(ctx, `
 			SELECT m.publisher, m.id, m.topic, m.occurred_at, m.subject, m.payload,
 			       m.topic = ANY (r.subscribe), d.acked_at IS NULL
-			FROM tomun.deliveries d
-			JOIN tomun.messages m USING (publisher, id)
-			JOIN tomun.registrations r ON r.instance = d.instance
+			FROM pyeonjeon.deliveries d
+			JOIN pyeonjeon.messages m USING (publisher, id)
+			JOIN pyeonjeon.registrations r ON r.instance = d.instance
 			WHERE d.instance = $1 AND d.pending AND d.acked_at IS NULL
 			  AND m.topic = ANY (r.subscribe) AND m.topic = ANY ($2::text[])
 			ORDER BY m.seq
@@ -189,7 +189,7 @@ func next(ctx context.Context, db *pgxpool.Pool, instance string, acred credenti
 			return nil
 		}
 		if _, err = tx.Exec(ctx, `
-			UPDATE tomun.deliveries
+			UPDATE pyeonjeon.deliveries
 			SET pending = false, delivered_at = COALESCE(delivered_at, clock_timestamp())
 			WHERE instance = $1 AND publisher = $2 AND id = $3`,
 			instance, found.Publisher, found.ID); err != nil {
@@ -217,7 +217,7 @@ func register(ctx context.Context, tx pgx.Tx, c tangine.Context, acl approval, i
 			reason{"구독 주제 권한 없음", policy.CheckingGudokJujeGwonhanEopeum})
 	}
 	if _, err := tx.Exec(ctx, `
-		INSERT INTO tomun.registrations (instance, publish, subscribe) VALUES ($1, $2, $3)
+		INSERT INTO pyeonjeon.registrations (instance, publish, subscribe) VALUES ($1, $2, $3)
 		ON CONFLICT (instance) DO UPDATE
 		SET publish = EXCLUDED.publish, subscribe = EXCLUDED.subscribe, registered_at = now()`,
 		instance, req.Publish, req.Subscribe); err != nil {
@@ -226,13 +226,13 @@ func register(ctx context.Context, tx pgx.Tx, c tangine.Context, acl approval, i
 	// 같은 연결의 재등록은 이미 보낸 배달을 다시 보내지 않는다.
 	if !registered {
 		if _, err := tx.Exec(ctx, `
-			UPDATE tomun.deliveries SET pending = true
+			UPDATE pyeonjeon.deliveries SET pending = true
 			WHERE instance = $1 AND acked_at IS NULL AND NOT pending`, instance); err != nil {
 			return frame{}, err
 		}
 	}
 	if registered {
-		if _, err := tx.Exec(ctx, `UPDATE tomun.deliveries d SET pending=true FROM tomun.messages m WHERE d.publisher=m.publisher AND d.id=m.id AND d.instance=$1 AND d.acked_at IS NULL AND NOT d.pending AND NOT(m.topic=ANY($2::text[]))`, instance, req.Subscribe); err != nil {
+		if _, err := tx.Exec(ctx, `UPDATE pyeonjeon.deliveries d SET pending=true FROM pyeonjeon.messages m WHERE d.publisher=m.publisher AND d.id=m.id AND d.instance=$1 AND d.acked_at IS NULL AND NOT d.pending AND NOT(m.topic=ANY($2::text[]))`, instance, req.Subscribe); err != nil {
 			return frame{}, err
 		}
 	}
@@ -243,7 +243,7 @@ func unregister(ctx context.Context, tx pgx.Tx, c tangine.Context, instance stri
 	if !holds(c, policy.CheckingHaejeHeoyong) {
 		return reject(c, reason{"본인 아님", policy.CheckingBoninAnim})
 	}
-	if _, err := tx.Exec(ctx, `DELETE FROM tomun.registrations WHERE instance = $1`, instance); err != nil {
+	if _, err := tx.Exec(ctx, `DELETE FROM pyeonjeon.registrations WHERE instance = $1`, instance); err != nil {
 		return frame{}, err
 	}
 	return frame{Type: "unregistered", Version: 1, Instance: instance}, nil
@@ -252,7 +252,7 @@ func unregister(ctx context.Context, tx pgx.Tx, c tangine.Context, instance stri
 func publish(ctx context.Context, tx pgx.Tx, c tangine.Context, acl approval, instance string, req frame) (frame, error) {
 	var topicRegistered bool
 	if err := tx.QueryRow(ctx, `
-		SELECT EXISTS (SELECT 1 FROM tomun.registrations WHERE instance = $1 AND $2 = ANY (publish))`,
+		SELECT EXISTS (SELECT 1 FROM pyeonjeon.registrations WHERE instance = $1 AND $2 = ANY (publish))`,
 		instance, req.Topic).Scan(&topicRegistered); err != nil {
 		return frame{}, err
 	}
@@ -260,7 +260,7 @@ func publish(ctx context.Context, tx pgx.Tx, c tangine.Context, acl approval, in
 	var payload string
 	stored, same := true, false
 	err := tx.QueryRow(ctx, `
-		SELECT topic, occurred_at, subject, payload FROM tomun.messages
+		SELECT topic, occurred_at, subject, payload FROM pyeonjeon.messages
 		WHERE publisher = $1 AND id = $2`, req.Publisher, req.ID).
 		Scan(&old.Topic, &old.OccurredAt, &old.Subject, &payload)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -292,7 +292,7 @@ func publish(ctx context.Context, tx pgx.Tx, c tangine.Context, acl approval, in
 			reason{"발행 내용 충돌", policy.CheckingBalhaengNaeyongChungdol})
 	}
 	if _, err := tx.Exec(ctx, `
-		INSERT INTO tomun.messages (publisher, id, topic, occurred_at, subject, payload)
+		INSERT INTO pyeonjeon.messages (publisher, id, topic, occurred_at, subject, payload)
 		VALUES ($1, $2, $3, $4, $5, $6)`,
 		req.Publisher, req.ID, req.Topic, req.OccurredAt, req.Subject, string(req.Payload)); err != nil {
 		return frame{}, err
@@ -303,7 +303,7 @@ func publish(ctx context.Context, tx pgx.Tx, c tangine.Context, acl approval, in
 	}
 	if len(targets) > 0 {
 		if _, err := tx.Exec(ctx, `
-			INSERT INTO tomun.deliveries (instance, publisher, id)
+			INSERT INTO pyeonjeon.deliveries (instance, publisher, id)
 			SELECT target, $2, $3 FROM unnest($1::text[]) AS target`,
 			targets, req.Publisher, req.ID); err != nil {
 			return frame{}, err
@@ -318,8 +318,8 @@ func recipients(ctx context.Context, tx pgx.Tx, topic string) ([]string, error) 
 		       a.revoked_at IS NULL AND a.expires_at > clock_timestamp(),
 		       $1 = ANY (r.subscribe),
 		       $1 = ANY (a.subscribe)
-		FROM tomun.registrations r
-		JOIN tomun.approvals a USING (instance)
+		FROM pyeonjeon.registrations r
+		JOIN pyeonjeon.approvals a USING (instance)
 		ORDER BY r.instance`, topic)
 	if err != nil {
 		return nil, err
@@ -344,7 +344,7 @@ func recipients(ctx context.Context, tx pgx.Tx, topic string) ([]string, error) 
 func acknowledge(ctx context.Context, tx pgx.Tx, c tangine.Context, instance string, req frame) (frame, error) {
 	var delivered, recorded bool
 	err := tx.QueryRow(ctx, `
-		SELECT delivered_at IS NOT NULL, acked_at IS NOT NULL FROM tomun.deliveries
+		SELECT delivered_at IS NOT NULL, acked_at IS NOT NULL FROM pyeonjeon.deliveries
 		WHERE instance = $1 AND publisher = $2 AND id = $3`, instance, req.Publisher, req.ID).
 		Scan(&delivered, &recorded)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
@@ -362,7 +362,7 @@ func acknowledge(ctx context.Context, tx pgx.Tx, c tangine.Context, instance str
 			reason{"확인할 배달 없음", policy.CheckingHwakinhalBaedalEopeum})
 	}
 	if _, err := tx.Exec(ctx, `
-		UPDATE tomun.deliveries SET acked_at = clock_timestamp(), pending = false
+		UPDATE pyeonjeon.deliveries SET acked_at = clock_timestamp(), pending = false
 		WHERE instance = $1 AND publisher = $2 AND id = $3`,
 		instance, req.Publisher, req.ID); err != nil {
 		return frame{}, err
@@ -377,12 +377,12 @@ func authenticate(ctx context.Context, tx pgx.Tx, instance string, acred credent
 	if acred.cert != "" && !time.Now().Before(acred.until) {
 		return a, nil
 	}
-	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('tomun.identity'),hashtext($1))`, instance); err != nil {
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('pyeonjeon.identity'),hashtext($1))`, instance); err != nil {
 		return a, err
 	}
 	err := tx.QueryRow(ctx, `
 		SELECT publish, subscribe, revoked_at IS NULL AND expires_at > clock_timestamp()
-		FROM tomun.approvals
+		FROM pyeonjeon.approvals
 		WHERE instance = $4 AND xmin::text=$5 AND `+matchCredential, acred.hash, acred.uri, acred.cert, instance, acred.revision).
 		Scan(&a.publish, &a.subscribe, &a.valid)
 	if errors.Is(err, pgx.ErrNoRows) {

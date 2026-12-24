@@ -7,7 +7,7 @@ import (
 	"testing"
 
 	tm "github.com/tangine/tangine/go/pkg/tangine"
-	"tomun/internal/tangdown/cli/services/policy"
+	"pyeonjeon/internal/tangdown/cli/services/policy"
 )
 
 const (

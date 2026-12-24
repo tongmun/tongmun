@@ -1,4 +1,4 @@
-package tomun
+package pyeonjeon
 
 import (
 	"bufio"
@@ -32,7 +32,7 @@ const (
 	sessionOperation = "demo-operation"
 
 	// envSessionChild는 시험 바이너리를 자식 프로세스로 실행했음을 알리는 시험 전용 변수다.
-	envSessionChild = "TOMUN_TEST_SESSION_CHILD"
+	envSessionChild = "PYEONJEON_TEST_SESSION_CHILD"
 
 	// closeLimit은 유예 시간과 정리를 더한 Close의 한도다.
 	closeLimit = 4500 * time.Millisecond
@@ -58,7 +58,7 @@ func newSessionEnv(t *testing.T) *sessionEnv {
 		t.Setenv(name, e.cacheRoot)
 	}
 	for _, name := range []string{
-		"TOMUN_URL", envClientURL, envClientInstance, envClientTokenFile, envClientCAFile, envClientCertFile, envClientKeyFile,
+		"PYEONJEON_URL", envClientURL, envClientInstance, envClientTokenFile, envClientCAFile, envClientCertFile, envClientKeyFile,
 	} {
 		t.Setenv(name, "")
 	}
@@ -136,7 +136,7 @@ func (e *sessionEnv) entries() []string {
 // lockFile은 하나뿐인 잠금 파일을 확인하고 이름을 돌려준다.
 func (e *sessionEnv) lockFile() string {
 	e.t.Helper()
-	files, err := os.ReadDir(filepath.Join(e.cache, "tomun"))
+	files, err := os.ReadDir(filepath.Join(e.cache, "pyeonjeon"))
 	if err != nil {
 		e.t.Fatal(err)
 	}
@@ -378,7 +378,7 @@ func TestSessionDisabledByDefault(t *testing.T) {
 	ca := newAuthority(t)
 	e.secure(addr, ca, ca.client())
 	e.plain("ws://" + addr + "/ws")
-	t.Setenv("TOMUN_URL", "ws://"+addr+"/ws")
+	t.Setenv("PYEONJEON_URL", "ws://"+addr+"/ws")
 	t.Setenv(envClientURL, "")
 
 	warn, warned := e.warnings()
@@ -763,7 +763,7 @@ func TestSessionWarningsHidePrivateValues(t *testing.T) {
 			if err := os.MkdirAll(e.cache, 0o700); err != nil {
 				e.t.Fatal(err)
 			}
-			if err := os.WriteFile(filepath.Join(e.cache, "tomun"), nil, 0o600); err != nil {
+			if err := os.WriteFile(filepath.Join(e.cache, "pyeonjeon"), nil, 0o600); err != nil {
 				e.t.Fatal(err)
 			}
 		},

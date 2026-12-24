@@ -1,4 +1,4 @@
-module github.com/park-jun-woo/tomun/go
+module github.com/tangine/pyeonjeon/go
 
 go 1.23
 

@@ -1,4 +1,4 @@
-package tomun
+package pyeonjeon
 
 import (
 	"context"
@@ -26,7 +26,7 @@ const (
 // prompt는 취소나 닫기가 끝나야 하는 시간이다. 라이브러리의 5초 대기보다 짧다.
 const prompt = 2 * time.Second
 
-// peer는 합성 Tomun 서버 쪽 연결이다.
+// peer는 합성 편전 서버 쪽 연결이다.
 type peer struct {
 	t  *testing.T
 	ws *websocket.Conn

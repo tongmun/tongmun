@@ -1,12 +1,12 @@
-// Package tomun은 토문이 Tomun 서버와 업무 메시지를 주고받는 WebSocket 클라이언트다.
+// Package pyeonjeon은 토문이 편전(Pyeonjeon) 서버와 업무 메시지를 주고받는 WebSocket 클라이언트다.
 //
 // 접속은 Connect를 부를 때만 하고 스스로 다시 접속하지 않는다. 받은 메시지의
 // 확인(Ack)도 자동으로 보내지 않는다.
 //
 // 인증 방법은 주소가 정한다. ws는 루프백 IP에서 Bearer 토큰을 쓰고, wss는 외부 CA가
 // 발급한 클라이언트 인증서만 쓴다. 인증서의 URI SAN이 승인된 인스턴스의 것인지는
-// Tomun 서버가 판단한다. 인증서의 발급과 갱신은 이 패키지가 하지 않는다.
-package tomun
+// 편전 서버가 판단한다. 인증서의 발급과 갱신은 이 패키지가 하지 않는다.
+package pyeonjeon
 
 import (
 	"bytes"
@@ -40,11 +40,11 @@ const (
 )
 
 var (
-	errClosed   = errors.New("Tomun 서버 연결이 닫혀 있음")
-	errProtocol = errors.New("Tomun 서버가 메시지 계약을 어김")
+	errClosed   = errors.New("편전 서버 연결이 닫혀 있음")
+	errProtocol = errors.New("편전 서버가 메시지 계약을 어김")
 	errTooBig   = errors.New("메시지가 1 MiB를 넘음")
 
-	errNoClientAuth = errors.New("Tomun 서버가 클라이언트 인증서를 요구하지 않아 접속을 중단함")
+	errNoClientAuth = errors.New("편전 서버가 클라이언트 인증서를 요구하지 않아 접속을 중단함")
 
 	// 오류에 옮겨도 되는 거절 코드의 꼴이다. 문장이 오면 숨긴다.
 	codePattern = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
@@ -53,11 +53,11 @@ var (
 	tokenPattern = regexp.MustCompile(`^[A-Za-z0-9._~+/-]+=*$`)
 )
 
-// rejectedError는 요청에 대한 Tomun 서버의 error 응답이다. 연결은 닫지 않는다.
+// rejectedError는 요청에 대한 편전 서버의 error 응답이다. 연결은 닫지 않는다.
 type rejectedError struct{ Code string }
 
 func (e *rejectedError) Error() string {
-	return fmt.Sprintf("Tomun 서버가 요청을 거절함: %q", e.Code)
+	return fmt.Sprintf("편전 서버가 요청을 거절함: %q", e.Code)
 }
 
 // Config는 접속 하나의 설정이다. 토큰과 개인 키가 들어 있으므로 로그에 출력하지 않는다.
@@ -150,7 +150,7 @@ type heldDelivery struct {
 }
 
 // Client는 등록을 마친 연결 하나다. 여러 고루틴에서 함께 쓸 수 있으며 요청은 하나씩 보낸다.
-// Tomun 서버가 인증서 만료나 권한 철회로 연결을 끊으면 기다리던 호출과 그 뒤의 호출이 모두
+// 편전 서버가 인증서 만료나 권한 철회로 연결을 끊으면 기다리던 호출과 그 뒤의 호출이 모두
 // 오류를 돌려준다.
 type Client struct {
 	ws       *websocket.Conn
@@ -280,7 +280,7 @@ func (c *Client) Ack(ctx context.Context, m Message) error {
 }
 
 // Disconnect는 등록 해제를 시도하고 결과와 관계없이 연결을 닫는다.
-// 오류를 돌려주면 Tomun 서버 쪽의 해제 여부는 미확인이다.
+// 오류를 돌려주면 편전 서버 쪽의 해제 여부는 미확인이다.
 func (c *Client) Disconnect(ctx context.Context) error {
 	defer c.Close()
 	ctx, cancel := context.WithTimeout(ctx, disconnectLimit)
@@ -538,17 +538,17 @@ func checkCertificate(cfg Config) error {
 func checkURL(raw string) error {
 	u, err := url.Parse(raw)
 	if err != nil {
-		return errors.New("Tomun 서버 주소를 해석할 수 없음")
+		return errors.New("편전 서버 주소를 해석할 수 없음")
 	}
 	if u.Scheme != "ws" && u.Scheme != "wss" {
-		return errors.New("Tomun 서버 주소는 ws나 wss여야 함")
+		return errors.New("편전 서버 주소는 ws나 wss여야 함")
 	}
 	if u.User != nil || strings.ContainsAny(raw, "?#") {
-		return errors.New("Tomun 서버 주소에 인증 정보, query, fragment를 넣을 수 없음")
+		return errors.New("편전 서버 주소에 인증 정보, query, fragment를 넣을 수 없음")
 	}
 	port, err := strconv.Atoi(u.Port())
 	if err != nil || port < 1 || port > 65535 || u.Hostname() == "" || u.Path != "/ws" || u.RawPath != "" {
-		return errors.New("Tomun 서버 주소는 ws[s]://host:port/ws 꼴이어야 함")
+		return errors.New("편전 서버 주소는 ws[s]://host:port/ws 꼴이어야 함")
 	}
 	if u.Scheme == "ws" {
 		ip, err := netip.ParseAddr(u.Hostname())
@@ -659,11 +659,11 @@ func dial(ctx context.Context, cfg Config) (*websocket.Conn, net.Conn, error) {
 // 오류에는 주소와 인증서의 이름이 들어 있을 수 있어 옮기거나 감싸지 않는다.
 func dialError(ctx context.Context, resp *http.Response, err error) error {
 	if ctx.Err() != nil {
-		return fmt.Errorf("Tomun 서버 접속 중단: %w", ctx.Err())
+		return fmt.Errorf("편전 서버 접속 중단: %w", ctx.Err())
 	}
 	if resp != nil {
 		if resp.StatusCode != http.StatusSwitchingProtocols {
-			return fmt.Errorf("Tomun 서버가 접속을 거절함: HTTP %d", resp.StatusCode)
+			return fmt.Errorf("편전 서버가 접속을 거절함: HTTP %d", resp.StatusCode)
 		}
 		return fmt.Errorf("%w: 올바르지 않은 WebSocket 접속 응답", errProtocol)
 	}
@@ -697,7 +697,7 @@ func dialError(ctx context.Context, resp *http.Response, err error) error {
 	case errors.As(err, &errno):
 		reason = errno.Error()
 	}
-	return fmt.Errorf("Tomun 서버 접속 실패: %s", reason)
+	return fmt.Errorf("편전 서버 접속 실패: %s", reason)
 }
 
 // readError도 같은 이유로 서버가 보낸 닫기 사유를 옮기지 않는다.
@@ -706,7 +706,7 @@ func readError(err error) error {
 		return fmt.Errorf("%w: 받은 %w", errProtocol, errTooBig)
 	}
 	if status := websocket.CloseStatus(err); status != -1 {
-		return fmt.Errorf("%w: Tomun 서버가 닫음(코드 %d)", errClosed, int(status))
+		return fmt.Errorf("%w: 편전 서버가 닫음(코드 %d)", errClosed, int(status))
 	}
 	return fmt.Errorf("%w: 수신 중 끊김", errClosed)
 }

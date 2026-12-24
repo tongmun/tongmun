@@ -1,8 +1,8 @@
-Tomun
+Pyeonjeon
 Copyright (c) 2026 Park Junwoo
-https://github.com/park-jun-woo/tomun
+https://github.com/tangine/pyeonjeon
 
-Tomun의 자체 소스와 문서에는 MIT 라이선스가 적용된다. 전문은 LICENSE에 있다.
+편전(Pyeonjeon)의 자체 소스와 문서에는 MIT 라이선스가 적용된다. 전문은 LICENSE에 있다.
 
 이 저장소는 외부 모듈을 소스 트리에 포함하지 않는다. 아래는 소스에서
 직접 참조하는 모듈과 생성한 서버의 주요 의존성이다. 각 프로젝트에는
