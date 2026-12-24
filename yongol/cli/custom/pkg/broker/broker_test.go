@@ -23,6 +23,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	tm "github.com/tangine/tangine/go/pkg/tangine"
 	service "github.com/tangine/tangstd/go/pkg/errors"
+
+	"tongmun/internal/middleware"
 )
 
 var cluster string // 임시 PostgreSQL의 접속 문자열. 도구가 없으면 비어 있다.
@@ -150,17 +152,30 @@ var (
 	opAck        = operation{Ack, []string{"status", "publisher", "id"}}
 )
 
-// call은 생성 서버가 하듯 gin 요청을 담은 맥락으로 작업을 부른다. code는 거절 사유다.
+// call은 생성 서버가 하듯 키를 먼저 확인하고 작업을 부른다. code는 거절 사유다.
 func call(t *testing.T, op operation, headers []string, body string, query map[string]any) (out map[string]any, status int, code string) {
+	t.Helper()
+	claim, _, valid, err := middleware.APIKey(&http.Request{Header: http.Header{"Authorization": headers}}, "Authorization")
+	if err != nil {
+		return nil, 503, "service_unavailable"
+	}
+	if !valid {
+		return nil, 401, "unauthorized"
+	}
+	return admitted(t, op, claim, body, query)
+}
+
+// admitted는 확인이 끝난 키의 값으로 작업만 부른다. gin 요청을 담은 맥락을 쓴다.
+func admitted(t *testing.T, op operation, claim map[string]any, body string, query map[string]any) (out map[string]any, status int, code string) {
 	t.Helper()
 	gc, _ := gin.CreateTestContext(httptest.NewRecorder())
 	r, err := http.NewRequestWithContext(t.Context(), "POST", "/", strings.NewReader(body))
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.Header["Authorization"] = headers
 	gc.Request = r
 	c := flow{gc, tm.NewContext()}
+	c.Set("current-claim", claim)
 	if query == nil {
 		query = map[string]any{}
 	}
@@ -211,7 +226,7 @@ func want(t *testing.T, op operation, key, body string, status int, code string)
 	return out
 }
 
-// OpenAPI에 보안 요구가 없으므로 작업마다 키 없는 요청이 하나도 지나가지 않아야 한다.
+// 작업마다 살아 있는 키가 없는 요청은 하나도 지나가지 않아야 한다.
 func TestEveryOperationNeedsLiveKey(t *testing.T) {
 	db := store(t)
 	live := grant(t, db, "live", []string{"a"}, []string{"a"})
@@ -249,7 +264,7 @@ func TestEveryOperationNeedsLiveKey(t *testing.T) {
 		t.Fatal("거절한 발행이 저장됐습니다")
 	}
 	opened.Store(nil)
-	if _, status, code := call(t, opWhoami, bearer(live), "", nil); status != 503 || code != "unavailable" {
+	if _, status, code := call(t, opWhoami, bearer(live), "", nil); status != 503 || code != "service_unavailable" {
 		t.Fatal(status, code)
 	}
 }

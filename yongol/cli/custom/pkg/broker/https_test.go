@@ -17,6 +17,7 @@ import (
 	service "github.com/tangine/tangstd/go/pkg/errors"
 
 	"tongmun/internal/db"
+	"tongmun/internal/middleware"
 )
 
 func (w *waits) count() (total, keys int) {
@@ -79,9 +80,11 @@ func TestWaitingEndsClean(t *testing.T) {
 	var last atomic.Int64
 	// 진짜 HTTP 서버를 거쳐야 끊긴 연결이 요청의 맥락으로 전해지는지 본다.
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		claim, _, _, _ := middleware.APIKey(r, "Authorization")
 		gc, _ := gin.CreateTestContext(w)
 		gc.Request = r
 		c := flow{gc, tm.NewContext()}
+		c.Set("current-claim", claim)
 		c.Set("request", map[string]any{"wait": int64(30)})
 		err := Deliveries(c, tm.Backing{
 			tm.InSpec{Name: "request", Value: tm.CtxRef{Path: []string{"request"}}},
@@ -205,5 +208,32 @@ func TestPendingLoginCap(t *testing.T) {
 	do(t, pool, `UPDATE tongmun.key_requests SET expires_at = now() - interval '2 minutes' WHERE request_hash = 'live1'`)
 	if !start("after") {
 		t.Fatal("끝난 청의 자리가 나지 않았습니다")
+	}
+}
+
+// 서버가 키를 확인한 뒤 본문을 읽는 사이에 승인이 바뀌면 작업이 다시 보고 거절한다.
+func TestApprovalIsCheckedAgainAfterLookup(t *testing.T) {
+	pool := store(t)
+	bodies := map[string]string{"발행": message("1", "a", `{}`, ""), "확인": `{"publisher":"x","id":"1"}`}
+	for why, change := range map[string]string{
+		"철회": `revoked_at = now()`, "만료": `expires_at = now()`, "주제 변경": `publish = '{a,b}'`,
+	} {
+		do(t, pool, `TRUNCATE tongmun.approvals CASCADE`)
+		claim, err := lookup(t.Context(), digest([]byte(grant(t, pool, "x", []string{"a"}, []string{"a"}))))
+		if err != nil || claim["api-key-id"] != "x" {
+			t.Fatal(claim, err)
+		}
+		do(t, pool, `UPDATE tongmun.approvals SET `+change)
+		for name, op := range map[string]operation{"신원": opWhoami, "발행": opPublish, "조회": opDeliveries, "확인": opAck} {
+			if _, status, code := admitted(t, op, claim, bodies[name], nil); status != 401 || code != "unauthorized" {
+				t.Errorf("%s 뒤 %s: %d %q", why, name, status, code)
+			}
+		}
+		if one[int](t, pool, `SELECT count(*) FROM tongmun.messages`) != 0 {
+			t.Error(why, "뒤의 발행이 저장됐습니다")
+		}
+	}
+	if _, status, _ := admitted(t, opWhoami, nil, "", nil); status != 401 {
+		t.Error("확인한 키가 없는데 지나갔습니다:", status)
 	}
 }
