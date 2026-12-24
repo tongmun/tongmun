@@ -25,6 +25,7 @@ func TestParseAccepts(t *testing.T) {
 		{"register", registerJSON, frame{Type: "register", Version: 1, Instance: "office-a", Publish: []string{"git.requested"}, Subscribe: []string{}}},
 		{"unregister", unregisterJSON, frame{Type: "unregister", Version: 1, Instance: "office-a"}},
 		{"publish", publishJSON, frame{Type: "publish", Version: 1, Publisher: "office-a", ID: "evt-1", Topic: "git.requested", OccurredAt: "2026-12-24T09:10:00+09:00", Subject: "repo-17", Payload: json.RawMessage(`{"n":1}`)}},
+		{"reply", strings.Replace(publishJSON, `"payload":{"n":1}`, `"payload":{},"reply_to":{"publisher":"bot","id":"q"}`, 1), frame{Type: "publish", Version: 1, Publisher: "office-a", ID: "evt-1", Topic: "git.requested", OccurredAt: "2026-12-24T09:10:00+09:00", Subject: "repo-17", Payload: json.RawMessage(`{}`), ReplyTo: &ref{"bot", "q"}}},
 		{"ack", ackJSON, frame{Type: "ack", Version: 1, Publisher: "office-a", ID: "evt-1"}},
 		{"surrounding whitespace", " \n" + ackJSON + "\n ", frame{Type: "ack", Version: 1, Publisher: "office-a", ID: "evt-1"}},
 	}
@@ -99,6 +100,9 @@ func TestParseRejectsFields(t *testing.T) {
 		{"publish with empty topic", publishJSON, `"git.requested"`, `""`},
 		{"publish with empty subject", publishJSON, `"repo-17"`, `""`},
 		{"publish time without zone", publishJSON, `09:10:00+09:00`, `09:10:00`},
+		{"publish with null reply_to", publishJSON, `"payload"`, `"reply_to":null,"payload"`},
+		{"publish with partial reply_to", publishJSON, `"payload"`, `"reply_to":{"id":"q"},"payload"`},
+		{"ack with reply_to", ackJSON, `"id"`, `"reply_to":{"publisher":"a","id":"q"},"id"`},
 		{"publish with invalid date", publishJSON, `2026-12-24`, `2026-13-24`},
 	}
 	for _, tt := range tests {
@@ -150,7 +154,7 @@ func TestParsePublishFitsDelivery(t *testing.T) {
 	}{
 		{"at limit", strings.Repeat("a", room), true},
 		{"over limit", strings.Repeat("a", room+1), false},
-		{"over limit after escaping", strings.Repeat("<", room/6+1), false},
+		{"not escaped", strings.Repeat("<", room), true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

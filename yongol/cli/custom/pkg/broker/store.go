@@ -14,8 +14,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/tangine/tangine/go/pkg/tangine"
-
-	"tongmun/internal/tangdown/cli/services/policy"
 )
 
 // deliveries.pending은 현재 연결에서 아직 보내지 않은 배달이다. 새 연결의
@@ -62,7 +60,30 @@ CREATE TABLE IF NOT EXISTS tongmun.deliveries (
 	FOREIGN KEY (publisher, id) REFERENCES tongmun.messages (publisher, id)
 );
 CREATE INDEX IF NOT EXISTS deliveries_pending ON tongmun.deliveries (instance) WHERE pending;
+
+-- 0.1.1 뒤에 더한 것. 이미 있는 표에도 자료를 둔 채 더한다.
+CREATE TABLE IF NOT EXISTS tongmun.users (
+	id         text PRIMARY KEY,
+	issuer     text NOT NULL,
+	subject    text NOT NULL,
+	email      text NOT NULL,
+	created_at timestamptz NOT NULL DEFAULT now(),
+	UNIQUE (issuer, subject)
+);
+ALTER TABLE tongmun.approvals ADD COLUMN IF NOT EXISTS owner text REFERENCES tongmun.users (id);
+ALTER TABLE tongmun.messages ADD COLUMN IF NOT EXISTS reply_publisher text;
+ALTER TABLE tongmun.messages ADD COLUMN IF NOT EXISTS reply_id text CHECK ((reply_publisher IS NULL) = (reply_id IS NULL));
+CREATE INDEX IF NOT EXISTS deliveries_unacked ON tongmun.deliveries (instance) WHERE acked_at IS NULL;
 `
+
+// 일반 실행 역할에는 표를 바꿀 권한이 없으므로 다 갖췄으면 schema를 돌리지 않는다.
+const complete = `
+SELECT to_regclass('tongmun.approvals') IS NOT NULL AND to_regclass('tongmun.registrations') IS NOT NULL
+   AND to_regclass('tongmun.messages') IS NOT NULL AND to_regclass('tongmun.deliveries') IS NOT NULL
+   AND to_regclass('tongmun.users') IS NOT NULL AND to_regclass('tongmun.deliveries_unacked') IS NOT NULL
+   AND (SELECT count(*) = 3 FROM pg_attribute WHERE NOT attisdropped AND (
+        attrelid = to_regclass('tongmun.approvals') AND attname = 'owner' OR
+        attrelid = to_regclass('tongmun.messages') AND attname IN ('reply_publisher', 'reply_id')))`
 
 type facts = map[string]any
 
@@ -76,6 +97,7 @@ type reason struct {
 type approval struct {
 	valid              bool
 	publish, subscribe []string
+	expires            *time.Time // 시한이 없으면 nil
 }
 
 func setup(ctx context.Context, db *pgxpool.Pool) error {
@@ -85,289 +107,12 @@ func setup(ctx context.Context, db *pgxpool.Pool) error {
 			return err
 		}
 		var ready bool
-		if err := tx.QueryRow(ctx, `SELECT to_regclass('tongmun.approvals') IS NOT NULL AND to_regclass('tongmun.registrations') IS NOT NULL AND to_regclass('tongmun.messages') IS NOT NULL AND to_regclass('tongmun.deliveries') IS NOT NULL`).Scan(&ready); err != nil || ready {
+		if err := tx.QueryRow(ctx, complete).Scan(&ready); err != nil || ready {
 			return err
 		}
 		_, err := tx.Exec(ctx, schema)
 		return err
 	})
-}
-
-func handle(ctx context.Context, db *pgxpool.Pool, instance string, acred credential, registered bool, req frame) (frame, error) {
-	var res frame
-	err := transact(ctx, db, func(tx pgx.Tx) error {
-		acl, err := authenticate(ctx, tx, instance, acred)
-		if err != nil {
-			return err
-		}
-		message := facts{
-			"text": true, "json": true, "fields": true, "size": 0,
-			"type": req.Type, "version": req.Version,
-		}
-		switch req.Type {
-		case "register", "unregister":
-			message["own"] = req.Instance == instance
-		case "publish":
-			message["own"] = req.Publisher == instance
-		}
-		c := tangine.NewContext()
-		c.Set("connection", facts{"authenticated": acl.valid, "idle": true, "registered": registered})
-		c.Set("message", message)
-
-		common := []reason{
-			{"인증 안 됨", policy.CheckingInjeungAnDoem},
-			{"버전 다름", policy.CheckingBeojeonDareum},
-			{"모르는 종류", policy.CheckingMoreuneunJongryu},
-		}
-		if holds(c, policy.CheckingYocheongBateum) {
-			switch {
-			case holds(c, policy.CheckingDeungrokYocheong):
-				res, err = register(ctx, tx, c, acl, instance, registered, req)
-				return err
-			case holds(c, policy.CheckingHaejeYocheong):
-				res, err = unregister(ctx, tx, c, instance)
-				return err
-			case holds(c, policy.CheckingBalhaengYocheong):
-				res, err = publish(ctx, tx, c, acl, instance, req)
-				return err
-			case holds(c, policy.CheckingHwakinYocheong):
-				res, err = acknowledge(ctx, tx, c, instance, req)
-				return err
-			}
-		}
-		res, err = reject(c, common...)
-		return err
-	})
-	if err != nil {
-		return frame{}, err
-	}
-	return res, nil
-}
-
-func next(ctx context.Context, db *pgxpool.Pool, instance string, acred credential) (frame, error) {
-	var res frame
-	err := transact(ctx, db, func(tx pgx.Tx) error {
-		acl, err := authenticate(ctx, tx, instance, acred)
-		if err != nil {
-			return err
-		}
-		c := tangine.NewContext()
-		// 후보 조회가 registrations를 조인하므로 행이 나오면 등록이 있다.
-		c.Set("connection", facts{"authenticated": acl.valid, "registered": true})
-		if holds(c, policy.CheckingInjeungAnDoem) {
-			return nil
-		}
-
-		found := frame{Type: "delivery", Version: 1}
-		var payload string
-		var subscribed, unacked bool
-		err = tx.QueryRow(ctx, `
-			SELECT m.publisher, m.id, m.topic, m.occurred_at, m.subject, m.payload,
-			       m.topic = ANY (r.subscribe), d.acked_at IS NULL
-			FROM tongmun.deliveries d
-			JOIN tongmun.messages m USING (publisher, id)
-			JOIN tongmun.registrations r ON r.instance = d.instance
-			WHERE d.instance = $1 AND d.pending AND d.acked_at IS NULL
-			  AND m.topic = ANY (r.subscribe) AND m.topic = ANY ($2::text[])
-			ORDER BY m.seq
-			LIMIT 1`, instance, acl.subscribe).
-			Scan(&found.Publisher, &found.ID, &found.Topic, &found.OccurredAt, &found.Subject, &payload,
-				&subscribed, &unacked)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		c.Set("delivery", facts{
-			"registered":    true,
-			"subscribed":    subscribed,
-			"topic-allowed": slices.Contains(acl.subscribe, found.Topic),
-			"unacked":       unacked,
-		})
-		if !holds(c, policy.CheckingBaedalHeoyong) {
-			return nil
-		}
-		if _, err = tx.Exec(ctx, `
-			UPDATE tongmun.deliveries
-			SET pending = false, delivered_at = COALESCE(delivered_at, clock_timestamp())
-			WHERE instance = $1 AND publisher = $2 AND id = $3`,
-			instance, found.Publisher, found.ID); err != nil {
-			return err
-		}
-		found.Payload = json.RawMessage(payload)
-		res = found
-		return nil
-	})
-	if err != nil {
-		return frame{}, err
-	}
-	return res, nil
-}
-
-func register(ctx context.Context, tx pgx.Tx, c tangine.Context, acl approval, instance string, registered bool, req frame) (frame, error) {
-	c.Set("registration", facts{
-		"publish-allowed":   containsAll(acl.publish, req.Publish),
-		"subscribe-allowed": containsAll(acl.subscribe, req.Subscribe),
-	})
-	if !holds(c, policy.CheckingDeungrokHeoyong) {
-		return reject(c,
-			reason{"본인 아님", policy.CheckingBoninAnim},
-			reason{"발행 주제 권한 없음", policy.CheckingBalhaengJujeGwonhanEopeum},
-			reason{"구독 주제 권한 없음", policy.CheckingGudokJujeGwonhanEopeum})
-	}
-	if _, err := tx.Exec(ctx, `
-		INSERT INTO tongmun.registrations (instance, publish, subscribe) VALUES ($1, $2, $3)
-		ON CONFLICT (instance) DO UPDATE
-		SET publish = EXCLUDED.publish, subscribe = EXCLUDED.subscribe, registered_at = now()`,
-		instance, req.Publish, req.Subscribe); err != nil {
-		return frame{}, err
-	}
-	// 같은 연결의 재등록은 이미 보낸 배달을 다시 보내지 않는다.
-	if !registered {
-		if _, err := tx.Exec(ctx, `
-			UPDATE tongmun.deliveries SET pending = true
-			WHERE instance = $1 AND acked_at IS NULL AND NOT pending`, instance); err != nil {
-			return frame{}, err
-		}
-	}
-	if registered {
-		if _, err := tx.Exec(ctx, `UPDATE tongmun.deliveries d SET pending=true FROM tongmun.messages m WHERE d.publisher=m.publisher AND d.id=m.id AND d.instance=$1 AND d.acked_at IS NULL AND NOT d.pending AND NOT(m.topic=ANY($2::text[]))`, instance, req.Subscribe); err != nil {
-			return frame{}, err
-		}
-	}
-	return frame{Type: "registered", Version: 1, Instance: instance}, nil
-}
-
-func unregister(ctx context.Context, tx pgx.Tx, c tangine.Context, instance string) (frame, error) {
-	if !holds(c, policy.CheckingHaejeHeoyong) {
-		return reject(c, reason{"본인 아님", policy.CheckingBoninAnim})
-	}
-	if _, err := tx.Exec(ctx, `DELETE FROM tongmun.registrations WHERE instance = $1`, instance); err != nil {
-		return frame{}, err
-	}
-	return frame{Type: "unregistered", Version: 1, Instance: instance}, nil
-}
-
-func publish(ctx context.Context, tx pgx.Tx, c tangine.Context, acl approval, instance string, req frame) (frame, error) {
-	var topicRegistered bool
-	if err := tx.QueryRow(ctx, `
-		SELECT EXISTS (SELECT 1 FROM tongmun.registrations WHERE instance = $1 AND $2 = ANY (publish))`,
-		instance, req.Topic).Scan(&topicRegistered); err != nil {
-		return frame{}, err
-	}
-	var old frame
-	var payload string
-	stored, same := true, false
-	err := tx.QueryRow(ctx, `
-		SELECT topic, occurred_at, subject, payload FROM tongmun.messages
-		WHERE publisher = $1 AND id = $2`, req.Publisher, req.ID).
-		Scan(&old.Topic, &old.OccurredAt, &old.Subject, &payload)
-	if errors.Is(err, pgx.ErrNoRows) {
-		stored = false
-	} else if err != nil {
-		return frame{}, err
-	} else if old.Topic == req.Topic && old.OccurredAt == req.OccurredAt && old.Subject == req.Subject {
-		if same, err = sameJSON([]byte(payload), req.Payload); err != nil {
-			return frame{}, err
-		}
-	}
-	c.Set("publication", facts{
-		"topic-registered": topicRegistered,
-		"topic-allowed":    slices.Contains(acl.publish, req.Topic),
-		"stored":           stored,
-		"same":             same,
-	})
-
-	accepted := frame{Type: "accepted", Version: 1, Instance: instance, Publisher: req.Publisher, ID: req.ID}
-	if holds(c, policy.CheckingBalhaengJaejeonsong) {
-		return accepted, nil
-	}
-	if !holds(c, policy.CheckingSaeBalhaeng) {
-		return reject(c,
-			reason{"본인 아님", policy.CheckingBoninAnim},
-			reason{"등록 전 요청", policy.CheckingDeungrokJeonYocheong},
-			reason{"등록 안 된 발행 주제", policy.CheckingDeungrokAnDoenBalhaengJuje},
-			reason{"허용 안 된 발행 주제", policy.CheckingHeoyongAnDoenBalhaengJuje},
-			reason{"발행 내용 충돌", policy.CheckingBalhaengNaeyongChungdol})
-	}
-	if _, err := tx.Exec(ctx, `
-		INSERT INTO tongmun.messages (publisher, id, topic, occurred_at, subject, payload)
-		VALUES ($1, $2, $3, $4, $5, $6)`,
-		req.Publisher, req.ID, req.Topic, req.OccurredAt, req.Subject, string(req.Payload)); err != nil {
-		return frame{}, err
-	}
-	targets, err := recipients(ctx, tx, req.Topic)
-	if err != nil {
-		return frame{}, err
-	}
-	if len(targets) > 0 {
-		if _, err := tx.Exec(ctx, `
-			INSERT INTO tongmun.deliveries (instance, publisher, id)
-			SELECT target, $2, $3 FROM unnest($1::text[]) AS target`,
-			targets, req.Publisher, req.ID); err != nil {
-			return frame{}, err
-		}
-	}
-	return accepted, nil
-}
-
-func recipients(ctx context.Context, tx pgx.Tx, topic string) ([]string, error) {
-	rows, err := tx.Query(ctx, `
-		SELECT r.instance,
-		       a.revoked_at IS NULL AND a.expires_at > clock_timestamp(),
-		       $1 = ANY (r.subscribe),
-		       $1 = ANY (a.subscribe)
-		FROM tongmun.registrations r
-		JOIN tongmun.approvals a USING (instance)
-		ORDER BY r.instance`, topic)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var targets []string
-	for rows.Next() {
-		var target string
-		var valid, subscribed, allowed bool
-		if err := rows.Scan(&target, &valid, &subscribed, &allowed); err != nil {
-			return nil, err
-		}
-		c := tangine.NewContext()
-		c.Set("delivery", facts{"registered": valid, "subscribed": subscribed, "topic-allowed": allowed})
-		if holds(c, policy.CheckingJeondalGirokDaesang) {
-			targets = append(targets, target)
-		}
-	}
-	return targets, rows.Err()
-}
-
-func acknowledge(ctx context.Context, tx pgx.Tx, c tangine.Context, instance string, req frame) (frame, error) {
-	var delivered, recorded bool
-	err := tx.QueryRow(ctx, `
-		SELECT delivered_at IS NOT NULL, acked_at IS NOT NULL FROM tongmun.deliveries
-		WHERE instance = $1 AND publisher = $2 AND id = $3`, instance, req.Publisher, req.ID).
-		Scan(&delivered, &recorded)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return frame{}, err
-	}
-	c.Set("ack", facts{"delivered": delivered, "recorded": recorded})
-
-	acked := frame{Type: "acked", Version: 1, Publisher: req.Publisher, ID: req.ID}
-	if holds(c, policy.CheckingSusinHwakinBanbok) {
-		return acked, nil
-	}
-	if !holds(c, policy.CheckingCheotSusinHwakin) {
-		return reject(c,
-			reason{"등록 전 요청", policy.CheckingDeungrokJeonYocheong},
-			reason{"확인할 배달 없음", policy.CheckingHwakinhalBaedalEopeum})
-	}
-	if _, err := tx.Exec(ctx, `
-		UPDATE tongmun.deliveries SET acked_at = clock_timestamp(), pending = false
-		WHERE instance = $1 AND publisher = $2 AND id = $3`,
-		instance, req.Publisher, req.ID); err != nil {
-		return frame{}, err
-	}
-	return acked, nil
 }
 
 // 같은 인스턴스의 명령과 배달을 직렬화한다. 승인 목록은 읽기 전용이다.
@@ -381,10 +126,11 @@ func authenticate(ctx context.Context, tx pgx.Tx, instance string, acred credent
 		return a, err
 	}
 	err := tx.QueryRow(ctx, `
-		SELECT publish, subscribe, revoked_at IS NULL AND expires_at > clock_timestamp()
+		SELECT publish, subscribe, revoked_at IS NULL AND expires_at > clock_timestamp(),
+		       CASE WHEN isfinite(expires_at) THEN expires_at END
 		FROM tongmun.approvals
 		WHERE instance = $4 AND xmin::text=$5 AND `+matchCredential, acred.hash, acred.uri, acred.cert, instance, acred.revision).
-		Scan(&a.publish, &a.subscribe, &a.valid)
+		Scan(&a.publish, &a.subscribe, &a.valid, &a.expires)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return approval{}, nil
 	}

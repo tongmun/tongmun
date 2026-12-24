@@ -6,7 +6,6 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"io"
 	"log"
@@ -20,6 +19,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	tm "github.com/tangine/tangine/go/pkg/tangine"
 	"tongmun/internal/tangdown/cli/services/policy"
@@ -64,14 +64,20 @@ func listen(raw string) (addr string, secure bool, err error) {
 	return u.Host, u.Scheme == "wss", nil
 }
 
-// Serve는 용골 CLI가 호출하는 WebSocket 중개 업무다.
-func Serve(c tm.Context, _ tm.Backing) error {
+// running은 이 프로세스가 연 WebSocket 문이다. Open이 채우고 Wait가 끝을 기다린다.
+var running struct {
+	db    *pgxpool.Pool
+	ended chan error
+}
+
+// Open은 저장소를 갖추고 WebSocket 문을 연 뒤 바로 돌아온다. https는 https 문도 열지를 알린다.
+// 루프백 평문에서는 서버 인증서가 없으므로 https 문을 열지 않는다.
+func Open(c tm.Context, b tm.Backing) error {
 	addr, secure, e := listen(os.Getenv("TONGMUN_URL"))
 	if e != nil {
 		return e
 	}
-	ctx, cancel := context.WithCancel(tm.GoContext(c))
-	defer cancel()
+	ctx := tm.GoContext(c)
 	s := &http.Server{Addr: addr, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 8192, ErrorLog: log.New(io.Discard, "", 0), BaseContext: func(net.Listener) context.Context { return ctx }}
 	if secure {
 		pem, e := os.ReadFile(os.Getenv("TONGMUN_CLIENT_CA"))
@@ -79,25 +85,54 @@ func Serve(c tm.Context, _ tm.Backing) error {
 		if e != nil || !roots.AppendCertsFromPEM(pem) {
 			return errors.New("클라이언트 CA를 확인하세요")
 		}
-		s.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS13, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: roots, NextProtos: []string{"http/1.1"}}
+		cert, e := tls.LoadX509KeyPair(os.Getenv("TONGMUN_TLS_CERT"), os.Getenv("TONGMUN_TLS_KEY"))
+		if e != nil {
+			return errStart
+		}
+		s.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{cert}, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: roots, NextProtos: []string{"http/1.1"}}
 	}
 	db, e := database(ctx)
 	if e != nil {
 		return e
 	}
-	defer db.Close()
+	l, e := net.Listen("tcp", addr)
+	if e != nil {
+		db.Close()
+		return errStart
+	}
 	s.Handler = &endpoint{db: db, live: map[string]*session{}}
+	running.db, running.ended = db, make(chan error, 1)
 	go func() { <-ctx.Done(); s.Close() }()
+	go func() {
+		var e error
+		if secure {
+			e = s.ServeTLS(l, "", "")
+		} else {
+			e = s.Serve(l)
+		}
+		if errors.Is(e, http.ErrServerClosed) {
+			running.ended <- nil
+			return
+		}
+		running.ended <- errors.New("WebSocket 문이 멈췄습니다")
+		// https 문은 종료 신호로만 끝난다. 한 문만 남은 채 돌지 않게 한다.
+		if p, e := os.FindProcess(os.Getpid()); e == nil && secure {
+			p.Signal(os.Interrupt)
+		}
+	}()
 	if secure {
-		e = s.ListenAndServeTLS(os.Getenv("TONGMUN_TLS_CERT"), os.Getenv("TONGMUN_TLS_KEY"))
-	} else {
-		e = s.ListenAndServe()
+		opened.Store(&door{db: db, closing: ctx.Done()})
 	}
-	cancel()
-	if !errors.Is(e, http.ErrServerClosed) {
-		return errors.New("WebSocket 시작 실패. 주소와 TLS 설정을 확인하세요")
-	}
-	return nil
+	return b.Set(c, "https", secure)
+}
+
+var errStart = errors.New("WebSocket 시작 실패. 주소와 TLS 설정을 확인하세요")
+
+// Wait는 WebSocket 문이 닫힐 때까지 기다린다.
+func Wait(tm.Context, tm.Backing) error {
+	e := <-running.ended
+	running.db.Close()
+	return e
 }
 
 type credential struct {
@@ -109,6 +144,7 @@ type credential struct {
 const matchCredential = `(($1::text <> '' AND cert_uri IS NULL AND token_hash=$1 AND $2::text='') OR
  ($1='' AND $2<>'' AND token_hash IS NULL AND cert_uri=$2 AND (cert_hash='' OR cert_hash=$3)))`
 
+// credentials는 WebSocket 문에 온 접속의 신원 자료를 읽는다. https 문의 키로는 구독 연결을 열 수 없다.
 func credentials(r *http.Request) (credential, bool) {
 	if r.TLS == nil {
 		host, _, e := net.SplitHostPort(r.RemoteAddr)
@@ -116,7 +152,7 @@ func credentials(r *http.Request) (credential, bool) {
 			return credential{}, false
 		}
 		token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-		if !ok || len(r.Header.Values("Authorization")) != 1 || len(token) < 32 || len(token) > 1024 || strings.ContainsAny(token, " \t\n\r") {
+		if !ok || len(r.Header.Values("Authorization")) != 1 || len(token) < 32 || len(token) > 1024 || strings.ContainsAny(token, " \t\n\r") || strings.HasPrefix(token, keyPrefix) {
 			return credential{}, false
 		}
 		return credential{hash: digest([]byte(token))}, true
@@ -137,11 +173,15 @@ func credentials(r *http.Request) (credential, bool) {
 	return a, true
 }
 
-func (a *credential) identity(ctx context.Context, db *pgxpool.Pool) string {
+// identity는 지금 유효한 승인의 이름이다. 없으면 빈 문자열이다. 처음 찾은 승인 행이 그 뒤에 바뀌어도 빈 문자열이다.
+func (a *credential) identity(ctx context.Context, db *pgxpool.Pool) (string, error) {
 	c, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	var id, revision string
 	err := db.QueryRow(c, `SELECT instance,xmin::text FROM tongmun.approvals WHERE `+matchCredential+` AND revoked_at IS NULL AND expires_at>clock_timestamp()`, a.hash, a.uri, a.cert).Scan(&id, &revision)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return "", err
+	}
 	if a.revision == "" {
 		a.revision = revision
 	}
@@ -149,10 +189,11 @@ func (a *credential) identity(ctx context.Context, db *pgxpool.Pool) string {
 	facts := tm.NewContext()
 	facts.Set("connection", map[string]any{"authenticated": ok})
 	if v, _ := policy.CheckingJeopsokHeoyong(facts, nil); v > 0 {
-		return id
+		return id, nil
 	}
-	return ""
+	return "", nil
 }
+
 func (s *endpoint) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.URL.RequestURI() != "/ws" || r.Method != "GET" || r.Header.Get("Origin") != "" {
 		http.NotFound(w, r)
@@ -163,8 +204,8 @@ func (s *endpoint) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(401)
 		return
 	}
-	id := a.identity(r.Context(), s.db)
-	if id == "" {
+	id, err := a.identity(r.Context(), s.db)
+	if err != nil || id == "" {
 		w.WriteHeader(401)
 		return
 	}
@@ -214,13 +255,17 @@ func (s *endpoint) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 	send := func(f frame) bool {
-		b, e := json.Marshal(f)
+		b, e := encode(f)
 		if e != nil || len(b) > maxSize {
 			return false
 		}
 		c, done := context.WithTimeout(ctx, 5*time.Second)
 		defer done()
 		return ws.Write(c, websocket.MessageText, b) == nil
+	}
+	same := func() bool {
+		now, err := a.identity(ctx, s.db)
+		return err == nil && now == id
 	}
 	tick := time.NewTicker(500 * time.Millisecond)
 	defer tick.Stop()
@@ -231,11 +276,11 @@ func (s *endpoint) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case <-ctx.Done():
 			return
 		case <-tick.C:
-			if a.identity(ctx, s.db) != id {
+			if !same() {
 				return
 			}
 		case m, ok := <-input:
-			if !ok || a.identity(ctx, s.db) != id {
+			if !ok || !same() {
 				return
 			}
 			req, obj, fields := parse(m.data)
@@ -278,12 +323,18 @@ func (s *endpoint) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return
 		}
-		if pending.ID != "" && (a.identity(ctx, s.db) != id || !send(pending)) {
+		if pending.ID != "" && (!same() || !send(pending)) {
 			return
 		}
 	}
 }
 
+// Funcs는 Tangdown이 부르는 함수다.
 var Funcs = tm.Registry{
-	"Serve": {Fn: Serve, Usage: "in: {}\nout: {}\n"},
+	"Open":       {Fn: Open, Usage: "out:\n  https: bool\n"},
+	"Wait":       {Fn: Wait, Usage: ""},
+	"Whoami":     {Fn: Whoami, Usage: "out:\n  name: string\n  publish: \"[]string\"\n  subscribe: \"[]string\"\n  expires-at: any\n"},
+	"Publish":    {Fn: Publish, Usage: "in:\n  request: map[string]any\nout:\n  status: string\n  publisher: string\n  id: string\n"},
+	"Deliveries": {Fn: Deliveries, Usage: "in:\n  request: map[string]any\nout:\n  body: string\n"},
+	"Ack":        {Fn: Ack, Usage: "in:\n  request: map[string]any\nout:\n  status: string\n  publisher: string\n  id: string\n"},
 }

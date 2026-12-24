@@ -13,5 +13,29 @@ features:
     ops:
       - op: Serve
         path: "tongmun serve"
-        desc: WebSocket으로 등록·해제·발행·수신 확인 요청을 처리하고 구독자에게 전달한다.
+        desc: WebSocket 문과 https 문을 열고 종료 신호까지 막는다.
+        public: true
+      - op: Whoami
+        path: GET /v1/whoami
+        desc: 키의 이름과 허락된 주제를 답한다. 키는 broker가 확인한다.
+        public: true
+      - op: PublishMessage
+        path: POST /v1/messages
+        desc: 키의 이름으로 메시지 하나를 발행한다. 키는 broker가 확인한다.
+        public: true
+      - op: ListDeliveries
+        path: GET /v1/deliveries
+        desc: 키 앞으로 쌓인 미확인 배달을 준다. 없으면 기다린다. 키는 broker가 확인한다.
+        public: true
+      - op: AckDelivery
+        path: POST /v1/deliveries/ack
+        desc: 받은 배달 하나의 수신을 기록한다. 키는 broker가 확인한다.
+        public: true
+  - id: login
+    name: 키 발급
+    desc: 사람이 로그인해 키 발급 청을 허락하거나 거절한다.
+    ops:
+      - op: Login
+        path: GET /v1/login/start
+        desc: 사람의 로그인을 시작한다.
         public: true
