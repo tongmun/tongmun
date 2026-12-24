@@ -436,6 +436,9 @@ func TestSessionResult(t *testing.T) {
 	if f["publisher"] != testInstance {
 		t.Errorf("publisher = %v", f["publisher"])
 	}
+	if _, ok := f["reply_to"]; ok {
+		t.Errorf("답이 아닌 결과에 reply_to가 있음: %v", f)
+	}
 	// 앞 보고가 accepted를 받아야 다음 보고가 온다.
 	s.Report("failure", nil)
 	checkResult(t, srv.next(t, "publish"), "failure", map[string]any{})
@@ -499,8 +502,12 @@ func TestSessionStatus(t *testing.T) {
 
 	status := func(id, outcome string, counts map[string]any) {
 		t.Helper()
-		checkState(t, srv.next(t, "publish"), testInstance+".status",
+		f := srv.next(t, "publish")
+		checkState(t, f, testInstance+".status",
 			map[string]any{"outcome": outcome, "counts": counts, "request_id": id})
+		if want := (map[string]any{"publisher": "synthetic-b", "id": id}); !reflect.DeepEqual(f["reply_to"], want) {
+			t.Errorf("reply_to = %v, 원하는 값 = %v", f["reply_to"], want)
+		}
 		want := map[string]any{"type": "ack", "version": 1.0, "publisher": "synthetic-b", "id": id}
 		if f := srv.next(t, "ack"); !reflect.DeepEqual(f, want) {
 			t.Errorf("ack = %v", f)
@@ -523,6 +530,84 @@ func TestSessionStatus(t *testing.T) {
 	s.Close()
 	srv.nothingMore(t) // 상태 요청이 결과를 다시 발행하지 않았다
 	noWarnings(t, warned)
+}
+
+// statusBus는 두 구독자(synthetic-b와 watcher)가 상태 주제를 함께 구독한 합성 서버다.
+// knows가 거짓이면 0.1.1처럼 reply_to가 든 발행을 거절한다. 돌려주는 map은 구독자별로 배달한
+// 요청 id이며 연결이 끝난 뒤에 읽는다.
+func statusBus(e *sessionEnv, knows bool) (*sessionServer, map[string][]any) {
+	got := map[string][]any{}
+	srv := e.serve(func(p *peer, f map[string]any) {
+		if f["type"] == "publish" {
+			to, private := f["reply_to"].(map[string]any)
+			if private && !knows {
+				p.send(`{"type":"error","version":1,"code":"요청 형식 오류"}`)
+				return
+			}
+			if f["topic"] == testInstance+".status" {
+				for _, name := range []string{"synthetic-b", "watcher"} {
+					if !private || to["publisher"] == name {
+						got[name] = append(got[name], f["payload"].(map[string]any)["request_id"])
+					}
+				}
+			}
+		}
+		reply(p, f)
+	})
+	return srv, got
+}
+
+func TestSessionStatusOnlyToRequester(t *testing.T) {
+	e := newSessionEnv(t)
+	srv, got := statusBus(e, true)
+	e.plain(srv.url)
+	warn, warned := e.warnings()
+	s := e.start(warn)
+	srv.next(t, "register")
+	s.Report("success", nil)
+	srv.next(t, "publish")
+	take(t, "서버 연결", srv.peers).send(statusRequest("d1"))
+	srv.next(t, "publish")
+	srv.next(t, "ack")
+	s.Close()
+	srv.nothingMore(t)
+	noWarnings(t, warned)
+	if want := map[string][]any{"synthetic-b": {"d1"}}; !reflect.DeepEqual(got, want) {
+		t.Errorf("상태 배달 = %v, 원하는 값 = %v", got, want)
+	}
+}
+
+// reply_to를 모르는 서버에서는 답을 퍼뜨리지 않고 알리기만 하며, 다음 요청과 보고는 이어진다.
+func TestSessionStatusWithOlderServer(t *testing.T) {
+	e := newSessionEnv(t)
+	srv, got := statusBus(e, false)
+	e.plain(srv.url)
+	warn, warned := e.warnings()
+	s := e.start(warn)
+	srv.next(t, "register")
+	p := take(t, "서버 연결", srv.peers)
+	for _, id := range []string{"d1", "d2"} {
+		s.Report("success", nil)
+		checkResult(t, srv.next(t, "publish"), "success", map[string]any{})
+		p.send(statusRequest(id))
+		if f := srv.next(t, "publish"); f["reply_to"] == nil {
+			t.Errorf("답에 reply_to가 없음: %v", f)
+		}
+		if f := srv.next(t, "ack"); f["id"] != id { // 답을 다시 보내지 않고 바로 확인한다
+			t.Errorf("ack = %v", f)
+		}
+		if err := take(t, "warn", warned); !strings.Contains(err.Error(), "상태를 답하지 못함") {
+			t.Errorf("warn = %v", err)
+		}
+	}
+	s.Report("failure", nil)
+	checkResult(t, srv.next(t, "publish"), "failure", map[string]any{})
+	s.Close()
+	srv.nothingMore(t)
+	noWarnings(t, warned)
+	if len(got) != 0 {
+		t.Errorf("상태가 퍼짐: %v", got)
+	}
 }
 
 func TestSessionStatusBeforeReport(t *testing.T) {

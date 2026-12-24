@@ -110,6 +110,13 @@ type publishFrame struct {
 	OccurredAt time.Time       `json:"occurred_at"`
 	Subject    string          `json:"subject"`
 	Payload    json.RawMessage `json:"payload"`
+	ReplyTo    *messageRef     `json:"reply_to,omitempty"`
+}
+
+// messageRef는 답이 가리키는 요청이다. 통문 서버는 답을 그 요청의 발행자에게만 보낸다.
+type messageRef struct {
+	Publisher string `json:"publisher"`
+	ID        string `json:"id"`
 }
 
 type ackFrame struct {
@@ -217,6 +224,11 @@ func Connect(ctx context.Context, cfg Config) (*Client, error) {
 // Publish는 accepted를 받을 때까지 기다린다. Publisher를 비우면 자기 인스턴스를 쓴다.
 // 전송을 시작한 뒤 ctx가 끝나면 접수 여부를 알 수 없으므로 연결을 닫는다.
 func (c *Client) Publish(ctx context.Context, m Message) error {
+	return c.publish(ctx, m, nil)
+}
+
+// publish는 replyTo가 있으면 그 요청의 발행자만 받는 답으로 발행한다.
+func (c *Client) publish(ctx context.Context, m Message, replyTo *messageRef) error {
 	if m.Publisher == "" {
 		m.Publisher = c.instance
 	}
@@ -234,7 +246,7 @@ func (c *Client) Publish(ctx context.Context, m Message) error {
 	}
 	data, err := encodeFrame(publishFrame{
 		Type: "publish", Version: protocolVersion, ID: m.ID, Publisher: m.Publisher, Topic: m.Topic,
-		OccurredAt: m.OccurredAt, Subject: m.Subject, Payload: m.Payload,
+		OccurredAt: m.OccurredAt, Subject: m.Subject, Payload: m.Payload, ReplyTo: replyTo,
 	})
 	if err != nil {
 		return err
