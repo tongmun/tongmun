@@ -26,7 +26,10 @@ import (
 	"tongmun/internal/middleware"
 )
 
-var cluster string // 임시 PostgreSQL의 접속 문자열. 도구가 없으면 비어 있다.
+var (
+	cluster string // 임시 PostgreSQL의 접속 문자열. 도구가 없으면 비어 있다.
+	scratch string // 시험이 끝나면 없어지는 폴더. PostgreSQL이 있을 때만 있다.
+)
 
 func TestMain(m *testing.M) {
 	gin.SetMode(gin.TestMode)
@@ -53,6 +56,7 @@ func withPostgres(m *testing.M) int {
 		panic(err)
 	}
 	defer os.RemoveAll(dir)
+	scratch = dir
 	data := filepath.Join(dir, "data")
 	for _, c := range []*exec.Cmd{
 		exec.Command(tools+"/initdb", "-D", data, "-U", "postgres", "-A", "trust", "-E", "UTF8", "--no-sync"),
