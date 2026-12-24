@@ -88,10 +88,10 @@ Go 1.23 이상에서 사용한다. 이 저장소를 애플리케이션과 같은
 
 ```sh
 go mod edit -replace=github.com/tangine/pyeonjeon/go=../pyeonjeon/go
-go get github.com/tangine/pyeonjeon/go
+go get github.com/tangine/pyeonjeon/go/pkg/pyeonjeon
 ```
 
-`import "github.com/tangine/pyeonjeon/go"`로 가져오면 패키지 이름은 `pyeonjeon`이다. 전송에는 [coder/websocket](https://github.com/coder/websocket)을 쓴다. 운영자가 조직 연결을 선택했을 때만 `Connect`를 호출한다. 로컬 예제의 `token`은 이 인스턴스에 발급한 값이고, `ctx`에는 호출자가 작업에 맞는 기한을 지정한다.
+`import "github.com/tangine/pyeonjeon/go/pkg/pyeonjeon"`으로 가져오면 패키지 이름은 `pyeonjeon`이다. 전송에는 [coder/websocket](https://github.com/coder/websocket)을 쓴다. 운영자가 조직 연결을 선택했을 때만 `Connect`를 호출한다. 로컬 예제의 `token`은 이 인스턴스에 발급한 값이고, `ctx`에는 호출자가 작업에 맞는 기한을 지정한다.
 
 ```go
 cfg := pyeonjeon.Config{
@@ -395,7 +395,7 @@ WebSocket 텍스트 메시지 하나에 UTF-8 JSON 객체 하나를 담는다. �
 | `yongol/cli/services/message/Serve.md` | 중개 서버 실행 업무 |
 | `yongol/cli/services/policy/` | 접속·등록·발행·전달 정책 |
 | `yongol/cli/custom/pkg/broker/` | WebSocket과 PostgreSQL 입출력, 서버 시험 |
-| `go/` | 독립 Go SDK와 합성 서버 시험. `session.go`는 공용 세션, `lock_*.go`는 운영체제별 파일 잠금 |
+| `go/pkg/pyeonjeon/` | 독립 Go SDK와 합성 서버 시험. 모듈 루트는 `go/`다. `session.go`는 공용 세션, `lock_*.go`는 운영체제별 파일 잠금 |
 | `yongol/cli/services/app/Check.md` | `pajeon check`의 업무 명세(Tangdown) |
 
 ## 라이선스
