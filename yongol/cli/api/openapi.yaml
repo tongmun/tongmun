@@ -345,12 +345,26 @@ paths:
       tags: [login]
       summary: 사람이 브라우저로 여는 로그인 화면. verification_url이고 구글이 되돌려 보내는 주소다.
       security: []
+      # 확인 주소와 OAuth 콜백이 같은 화면을 쓴다. 화면은 user_code 또는 code와 state만 읽는다.
+      parameters:
+        - {name: user_code, in: query, schema: {type: string, maxLength: 32}}
+        - {name: code, in: query, schema: {type: string, maxLength: 4096}}
+        - {name: state, in: query, schema: {type: string, maxLength: 256}}
+        - {name: scope, in: query, schema: {type: string}}
+        - {name: authuser, in: query, schema: {type: string}}
+        - {name: prompt, in: query, schema: {type: string}}
+        - {name: hd, in: query, schema: {type: string}}
+        - {name: iss, in: query, schema: {type: string}}
+        - {name: error, in: query, schema: {type: string}}
+        - {name: error_description, in: query, schema: {type: string}}
+        - {name: error_uri, in: query, schema: {type: string}}
       responses:
         "200":
           description: 화면.
           content:
             text/html:
               schema: {type: string}
+        "400": {$ref: '#/components/responses/Error'}
         "503": {$ref: '#/components/responses/Error'}
   /v1/login/start:
     get:

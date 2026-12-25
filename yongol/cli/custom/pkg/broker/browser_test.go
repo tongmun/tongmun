@@ -118,7 +118,19 @@ func TestBrowserGateway(t *testing.T) {
 	if !strings.Contains(get(webLogin, nil, 200), "web-login") {
 		t.Fatal("browser login missing")
 	}
-	get("/v1/login", nil, 200)
+	// 확인 코드와 구글 콜백은 브라우저가 읽는다. 서버는 주소 조합만 판정하고 같은 화면을 보낸다.
+	page := get("/v1/login", nil, 200)
+	for _, query := range []string{
+		"user_code=BCDF-GHJK",
+		"code=synthetic-code&state=synthetic-state",
+		"code=synthetic-code&state=synthetic-state&scope=openid%20email&authuser=0&prompt=consent&hd=example.org&iss=https%3A%2F%2Faccounts.google.com",
+		"state=synthetic-state&error=access_denied",
+		"state=synthetic-state&error=access_denied&error_description=declined&error_uri=https%3A%2F%2Fexample.org",
+	} {
+		if get("/v1/login?"+query, nil, 200) != page {
+			t.Fatal("로그인 주소에 따라 고정 화면이 달라졌습니다")
+		}
+	}
 	session("bad", s.https, 401)
 	session(browserToken(t, "a", one, false), s.https, 401)
 	token := browserToken(t, "a", one, true)
