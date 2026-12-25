@@ -1,0 +1,9 @@
+features:
+  - id: bootstrap
+    name: 설치 확인
+    desc: 외부에 열지 않고 설치 조건을 대조한다.
+    ops:
+      - op: Check
+        path: "verify-bootstrap check"
+        desc: GateMan과 통문의 정상 응답 및 MsgMan을 통한 AuditMan 실측 결과를 확인한다.
+        public: true

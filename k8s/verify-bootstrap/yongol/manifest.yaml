@@ -1,0 +1,12 @@
+apiVersion: yongol/v1
+kind: Project
+metadata:
+  name: verify-bootstrap
+  version: "0.1.0"
+  description: 비공개 설치의 정상 통신과 실감사 확인
+roles: []
+backend:
+  module: verify-bootstrap
+  controller: opencli
+  tangdown: ko
+frontend: {enabled: false}

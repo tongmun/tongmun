@@ -1,0 +1,8 @@
+opencliVersion: 1.0.0-alpha.16
+info: {title: "verify-bootstrap", version: "0.1.0", binary: "verify-bootstrap", summary: "비공개 설치 확인"}
+commands:
+  "verify-bootstrap check":
+    kind: action
+    summary: 비공개 진입과 당회 실감사 확인
+    description: 전용 Job에서만 실행한다. 정상 계약이나 실감사 증거가 확인되지 않으면 실패한다.
+    x-tangdown: Check
