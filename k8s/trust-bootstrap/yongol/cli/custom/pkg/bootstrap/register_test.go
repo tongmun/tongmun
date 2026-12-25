@@ -1,10 +1,13 @@
 package bootstrap
 
 import (
+	"crypto/tls"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -92,6 +95,56 @@ func TestFirstAdmin(t *testing.T) {
 	}
 }
 
+// 지정한 순번의 요청만 한 번 실패시킨다. 잘못 재시도하면 다음 요청이 성공해 드러난다.
+func TestRetryScope(t *testing.T) {
+	const admin = "admin@example.test"
+	const getT, getR, postT, postR = "GET tongmun", "GET trman", "POST tongmun", "POST trman"
+	for _, tc := range []struct {
+		name         string
+		failAt, code int
+		want         error
+		calls        []string
+	}{
+		{"initial read 503 retried", 1, 503, nil, []string{getT, getT, getR, postT, getT, postR, getR}},
+		{"initial read 403 stops", 1, 403, errAccess, []string{getT}},
+		{"create 503 not retried", 3, 503, errAccess, []string{getT, getR, postT}},
+		{"read after create 503 not retried", 4, 503, errAccess, []string{getT, getR, postT, getT}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var mu sync.Mutex
+			var calls []string
+			created := map[string]bool{}
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				defer mu.Unlock()
+				ns := strings.Split(r.URL.Path, "/")[4]
+				calls = append(calls, r.Method+" "+ns)
+				switch {
+				case len(calls) == tc.failAt:
+					w.WriteHeader(tc.code)
+				case r.Method == http.MethodPost:
+					created[ns] = true
+					w.WriteHeader(http.StatusCreated)
+				case !created[ns]:
+					w.WriteHeader(http.StatusNotFound)
+				default:
+					json.NewEncoder(w).Encode(map[string]any{"apiVersion": "v1", "kind": "Secret", "metadata": map[string]string{"name": ns + "-admins", "namespace": ns}, "type": "Opaque", "data": map[string][]byte{"emails": []byte(admin)}})
+				}
+			}))
+			defer server.Close()
+			client := api{client: server.Client(), origin: server.URL, token: "synthetic"}
+			if err := client.register(t.Context(), admin); !errors.Is(err, tc.want) {
+				t.Errorf("unexpected result %v", err)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if !slices.Equal(calls, tc.calls) {
+				t.Errorf("calls %v, want %v", calls, tc.calls)
+			}
+		})
+	}
+}
+
 func TestSingleAddress(t *testing.T) {
 	for _, bad := range []string{"", "first@example.test,second@example.test", "A <a@example.test>", "a\n@b.test", " user@test.invalid", "not-an-email"} {
 		if valid(bad) {
@@ -102,5 +155,21 @@ func TestSingleAddress(t *testing.T) {
 	t.Setenv("TONGMUN_OIDC_ALLOWED_EMAILS", "old@example.test")
 	if Register(nil, nil) != errConflict {
 		t.Error("legacy conflict")
+	}
+}
+
+func TestSafeClassification(t *testing.T) {
+	for _, tc := range []struct {
+		cause error
+		retry bool
+	}{
+		{&net.DNSError{Name: "private.invalid", IsTemporary: true}, true},
+		{&net.DNSError{Name: "private.invalid", IsNotFound: true}, false},
+		{&tls.CertificateVerificationError{Err: errors.New("private.invalid")}, false},
+	} {
+		got := transportFailure(tc.cause)
+		if !errors.Is(got, errAccess) || errors.Is(got, transient) != tc.retry || strings.Contains(got.Error(), "private.invalid") {
+			t.Error("unexpected classification")
+		}
 	}
 }
