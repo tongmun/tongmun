@@ -2,17 +2,70 @@ package verify
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
-	sdk "github.com/tongmun/tongmun/go/pkg/tongmun"
 	"io"
+	"net"
 	"net/http"
 	"strings"
+	"syscall"
 	"testing"
+	"testing/synctest"
+
+	sdk "github.com/tongmun/tongmun/go/pkg/tongmun"
 )
 
 type transportFunc func(*http.Request) (*http.Response, error)
 
 func (f transportFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestStartupGateway(t *testing.T) {
+	dial := func(err error) error { return &net.OpError{Op: "dial", Err: err} }
+	transient := dial(syscall.ECONNREFUSED)
+	for _, tc := range []struct {
+		name   string
+		fail   error
+		tries  int
+		failAt int
+		want   string
+	}{
+		{"DNS", dial(&net.DNSError{IsTemporary: true}), 4, 1, ""},
+		{"TCP", transient, 4, 1, ""},
+		{"limit", transient, 10, -1, "TCP"},
+		{"unknown host", dial(&net.DNSError{IsNotFound: true}), 1, 1, "DNS"},
+		{"TLS", &tls.CertificateVerificationError{Err: errors.New("do-not-print")}, 1, 1, "인증서"},
+		{"read", &net.OpError{Op: "read", Err: syscall.ECONNREFUSED}, 1, 1, "mTLS"},
+		{"later", transient, 2, 2, "TCP"},
+		{"unexpected status", nil, 1, 1, "HTTP 400"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				calls := 0
+				cl := &http.Client{Transport: transportFunc(func(r *http.Request) (*http.Response, error) {
+					calls++
+					if r.Host != "bootstrap.tongmun.invalid" || r.URL.Host != "gateman-tongmun.gateman.svc:8444" {
+						t.Fatal("wrong private Host or TLS target")
+					}
+					status, body := 401, ""
+					if r.URL.Path == "/api/tongmun/login" {
+						status, body = 503, `{"code":"service_unavailable","error":"로그인이 설정되지 않았습니다"}`
+					}
+					if calls == tc.failAt || tc.failAt == -1 {
+						if tc.fail != nil {
+							return nil, tc.fail
+						}
+						status, body = 400, "do-not-print"
+					}
+					return &http.Response{StatusCode: status, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(body))}, nil
+				})}
+				err := checkGateway(t.Context(), cl, true)
+				if calls != tc.tries || (err == nil) != (tc.want == "") || err != nil && (!strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), "do-not-print")) {
+					t.Fatal(calls, err)
+				}
+			})
+		})
+	}
+}
 
 func TestGateway(t *testing.T) {
 	for _, fail := range []string{"", "login", "front", "trman", "transport", "type", "html"} {

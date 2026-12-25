@@ -1,6 +1,8 @@
 # 비공개 설치 검증 Job
 
-`tongctl init`이 신뢰 설정과 필수 서비스 준비 후 실행한다. 설치 묶음의 `service-account.json`과 `job.json`은 각각 단일 자원이다. CLI가 실행마다 Job 이름에 접미사를 붙인다. 전용 서비스 계정에는 Kubernetes API 토큰을 마운트하지 않는다. Job은 90초 내에 성공해야 하며 자동 재시도하지 않는다.
+`tongctl init`이 신뢰 설정과 필수 서비스 준비 후 실행한다. 설치 묶음의 `service-account.json`과 `job.json`은 각각 단일 자원이다. CLI가 실행마다 Job 이름에 접미사를 붙인다. 전용 서비스 계정에는 Kubernetes API 토큰을 마운트하지 않는다. Job은 90초 내에 성공해야 하며 실패한 Job을 자동으로 재시작하지 않는다.
+
+GateMan의 첫 요청에서 일시적인 DNS·TCP 연결 오류가 발생하면 1초 간격으로 처음을 포함해 최대 10회 연결을 시도한다. 연결당 최대 2초, 전체 게이트웨이 확인은 15초 이내다. TLS 검증 실패나 HTTP 응답 불일치는 즉시 중단한다. 응답 본문과 원본 오류는 출력하지 않는다. 감사 요청은 다시 발행하지 않는다.
 
 ## 첫 설치 전용 사전 점검
 
@@ -14,7 +16,7 @@
 
 ## 기본 실측판의 성공 조건
 
-1. GateMan의 내부 HTTPS 주소 `gateman-tongmun.gateman.svc:8444`로 TLS 1.3 상호 인증을 수행한다. HTTP Host는 `jw.tongmun.com`이다. 로그인 HTML은 2 MiB 이하이고 200과 `web-login` 표식을, 사용자 세션이 없는 FrontMan 홈과 TRMan 카탈로그는 각각 401을 반환해야 한다. 리디렉션은 따라가지 않는다.
+1. GateMan의 내부 HTTPS 주소 `gateman-tongmun.gateman.svc:8444`로 TLS 1.3 상호 인증을 수행한다. HTTP Host는 사전 점검과 동일한 `bootstrap.tongmun.invalid`이다. 이 이름으로 DNS 조회나 외부 연결을 하지 않는다. 로그인 HTML은 2 MiB 이하이고 200과 `web-login` 표식을, 사용자 세션이 없는 FrontMan 홈과 TRMan 카탈로그는 각각 401을 반환해야 한다. 리디렉션은 따라가지 않는다.
 2. 별도 인증서로 MsgMan의 `wss://msgman.msgman.svc:8443/ws`에 등록한다. 검증 계정 `verify-bootstrap`은 `audit.observed` 발행과 `audit.incident` 구독에 대한 유효한 사전 승인이 필요하다. Job은 등록을 승인하거나 연장하지 않는다.
 3. 매번 새 128비트 요청 번호로 AuditMan에 지정 명령을 발행한다. 20초 안에 같은 번호에 대한 AuditMan의 실측 준비 보고를 받고 인수 확인까지 마쳐야 한다. 이전 요청에 대한 유효한 전용 회신은 인수하고 계속 기다린다. 다른 발행자, 일반 보고, 합성 자료, 누락·중복 필드, 인수 오류는 실패다.
 

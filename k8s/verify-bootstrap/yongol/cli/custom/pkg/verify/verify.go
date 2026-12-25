@@ -10,10 +10,13 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"mime"
+	"net"
 	"net/http"
 	"os"
+	"syscall"
 	"time"
 
 	tm "github.com/tangine/tangine/go/pkg/tangine"
@@ -22,7 +25,7 @@ import (
 
 const (
 	gateway  = "https://gateman-tongmun.gateman.svc:8444"
-	site     = "jw.tongmun.com"
+	site     = "bootstrap.tongmun.invalid"
 	broker   = "wss://msgman.msgman.svc:8443/ws"
 	instance = "verify-bootstrap"
 	auditor  = "auditman"
@@ -59,28 +62,75 @@ func Gateway(c tm.Context, _ tm.Backing) error {
 	}
 	ctx, cancel := context.WithTimeout(tm.GoContext(c), 15*time.Second)
 	defer cancel()
-	transport := &http.Transport{TLSClientConfig: &tls.Config{
+	transport := &http.Transport{DialContext: (&net.Dialer{Timeout: 2 * time.Second}).DialContext, TLSClientConfig: &tls.Config{
 		Certificates: []tls.Certificate{*leaf}, RootCAs: ca, MinVersion: tls.VersionTLS13, NextProtos: []string{"http/1.1"},
 	}}
 	defer transport.CloseIdleConnections()
 	return checkGateway(ctx, &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, mode == "preflight")
 }
 
+// 첫 요청을 보내기 전의 일시적인 DNS·TCP 연결 실패만 재시도한다.
+// TLS 검증, HTTP 응답 및 감사 메시지 발행은 반복하지 않는다.
+func startupDialError(err error) bool {
+	var op *net.OpError
+	if !errors.As(err, &op) || op.Op != "dial" {
+		return false
+	}
+	var dns *net.DNSError
+	if errors.As(op.Err, &dns) && dns.IsNotFound {
+		return false
+	}
+	return op.Timeout() || dns != nil && dns.IsTemporary || errors.Is(err, syscall.ECONNREFUSED) ||
+		errors.Is(err, syscall.EHOSTUNREACH) || errors.Is(err, syscall.ENETUNREACH)
+}
+
+func gatewayRequest(client *http.Client, req *http.Request, startup bool) (*http.Response, error) {
+	for attempt := 1; ; attempt++ {
+		resp, err := client.Do(req.Clone(req.Context()))
+		if err == nil || !startup || attempt == 10 || !startupDialError(err) {
+			return resp, err
+		}
+		select {
+		case <-req.Context().Done():
+			return nil, req.Context().Err()
+		case <-time.After(time.Second):
+		}
+	}
+}
+
+func gatewayError(err error) error {
+	var dns *net.DNSError
+	var cert *tls.CertificateVerificationError
+	var op *net.OpError
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		return errors.New("GateMan 응답 시간 초과")
+	case errors.As(err, &dns):
+		return errors.New("GateMan 서비스 DNS 조회 실패")
+	case errors.As(err, &cert):
+		return errors.New("GateMan 서버 인증서 검증 실패")
+	case errors.As(err, &op) && op.Op == "dial":
+		return errors.New("GateMan TCP 연결 실패")
+	default:
+		return errors.New("GateMan mTLS 또는 통문 중계 미확인")
+	}
+}
+
 func checkGateway(ctx context.Context, client *http.Client, preflight bool) error {
-	for _, path := range []string{"/api/tongmun/login", "/api/front/home", "/api/trman/catalog"} {
+	for i, path := range []string{"/api/tongmun/login", "/api/front/home", "/api/trman/catalog"} {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, gateway+path, nil)
 		if err != nil {
 			return errors.New("검증 경로 구성 실패")
 		}
 		req.Host = site
-		resp, err := client.Do(req)
+		resp, err := gatewayRequest(client, req, i == 0)
 		if err != nil {
-			return errors.New("GateMan mTLS 또는 통문 중계 미확인")
+			return gatewayError(err)
 		}
 		ok := normal(path, resp, preflight)
 		resp.Body.Close()
 		if !ok {
-			return errors.New("통문 정상 계약 미확인 " + path)
+			return fmt.Errorf("통문 정상 계약 미확인 %s (HTTP %d)", path, resp.StatusCode)
 		}
 	}
 	return nil
