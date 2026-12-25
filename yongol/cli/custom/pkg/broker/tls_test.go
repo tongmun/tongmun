@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -86,6 +87,8 @@ func (a authority) pool() *x509.CertPool {
 
 // secured는 wss와 https 두 문을 여는 서버의 주소와 환경이다.
 type secured struct {
+	calls, versions          *atomic.Int64
+	lastTrace                *atomic.Value
 	ca                       authority
 	url, https, httpsAt, dir string
 	env                      []string
@@ -109,7 +112,7 @@ func secure(t *testing.T) secured {
 		return path
 	}
 	p := port(t)
-	return secured{
+	s := secured{
 		ca: ca, dir: dir, url: fmt.Sprintf("wss://127.0.0.1:%d/ws", port(t)), httpsAt: fmt.Sprintf("127.0.0.1:%d", p), https: fmt.Sprintf("https://127.0.0.1:%d", p),
 		env: []string{
 			"TONGMUN_TLS_CERT=" + write("server.pem", "CERTIFICATE", server.Certificate[0]), "TONGMUN_TLS_KEY=" + write("server.key", "PRIVATE KEY", key),
@@ -117,6 +120,8 @@ func secure(t *testing.T) secured {
 			"TONGMUN_FILES_DIR=" + filepath.Join(dir, "files"),
 		},
 	}
+	s.roleFixture(t)
+	return s
 }
 
 func (s secured) start(t *testing.T, db *pgxpool.Pool) *process {

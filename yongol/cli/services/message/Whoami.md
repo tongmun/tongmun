@@ -24,6 +24,6 @@
 ## tangdown:업무
 
 - `Whoami` 를 한다면
-  1. `중개`.`Whoami` 해서 {name: 맥락["name"], publish: 맥락["publish"], subscribe: 맥락["subscribe"], expires-at: 맥락["expires-at"]} 에 쓴다
-  2. `시한 있음` 이면 {name: 맥락["name"], publish: 맥락["publish"], subscribe: 맥락["subscribe"], expires-at: 맥락["expires-at"]} 로 `response`.`JSON` 한다
-  3. `시한 있음` 이 아니면 {name: 맥락["name"], publish: 맥락["publish"], subscribe: 맥락["subscribe"]} 로 `response`.`JSON` 한다
+  1. `중개`.`Whoami` 해서 {name: 맥락["name"], actor-kind: 맥락["actor-kind"], publish: 맥락["publish"], subscribe: 맥락["subscribe"], expires-at: 맥락["expires-at"]} 에 쓴다
+  2. `시한 있음` 이면 {name: 맥락["name"], actor-kind: 맥락["actor-kind"], publish: 맥락["publish"], subscribe: 맥락["subscribe"], expires-at: 맥락["expires-at"]} 로 `response`.`JSON` 한다
+  3. `시한 있음` 이 아니면 {name: 맥락["name"], actor-kind: 맥락["actor-kind"], publish: 맥락["publish"], subscribe: 맥락["subscribe"]} 로 `response`.`JSON` 한다

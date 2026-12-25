@@ -92,6 +92,17 @@ components:
           instance: {$ref: '#/components/schemas/name'}
           publish: {$ref: '#/components/schemas/topics'}
           subscribe: {$ref: '#/components/schemas/topics'}
+          subscription_rules:
+            description: 기존 조건이 없으면 생략 가능. 빈 배열은 조건 해제. 구독 주제별 한 문서, UTF-8 합계 65536바이트 이하.
+            type: array
+            maxItems: 32
+            items:
+              type: object
+              additionalProperties: false
+              required: [topic, tangdown]
+              properties:
+                topic: {$ref: '#/components/schemas/name'}
+                tangdown: {type: string, minLength: 1, maxLength: 8192, description: UTF-8 8192바이트 이하}
     registered:
       payload:
         type: object

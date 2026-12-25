@@ -20,6 +20,11 @@ spec:
             - {name: TONGMUN_MSGMAN_CA, value: /run/tongmun/roots/msgman-ca.crt}
             - {name: TONGMUN_MSGMAN_CERT, value: /run/tongmun/delegation/tls.crt}
             - {name: TONGMUN_MSGMAN_KEY, value: /run/tongmun/delegation/tls.key}
+            - {name: TONGMUN_ROLEMAN_URL, value: 'https://roleman.roleman.svc:8443/v1/authorize'}
+            - {name: TONGMUN_ROLEMAN_CA, value: /run/tongmun/roleman/ca.crt}
+            - {name: TONGMUN_ROLEMAN_CERT, value: /run/tongmun/roleman/tls.crt}
+            - {name: TONGMUN_ROLEMAN_KEY, value: /run/tongmun/roleman/tls.key}
+            - {name: TONGMUN_ROLEMAN_ROUTES, value: /run/tongmun/routes}
             - {name: MSGMAN_UNACKED_FOR, value: 24h}
             - {name: TONGMUN_FILES_DIR, value: /data}
             - {name: PGSSLMODE, value: verify-full}
@@ -28,6 +33,8 @@ spec:
           volumeMounts:
             - {name: roots, mountPath: /run/tongmun/roots, readOnly: true}
             - {name: delegation, mountPath: /run/tongmun/delegation, readOnly: true}
+            - {name: roleman, mountPath: /run/tongmun/roleman, readOnly: true}
+            - {name: routes, mountPath: /run/tongmun/routes, readOnly: true}
             - {name: files, mountPath: /data}
       volumes:
         - name: tls
@@ -44,5 +51,14 @@ spec:
               - configMap: {name: tongmun-web-ca, items: [{key: ca.crt, path: web-ca.crt}]}
         - name: delegation
           secret: {secretName: tongmun-delegation-tls}
+        - name: roleman
+          secret:
+            secretName: tongmun-roleman-tls
+            items:
+              - {key: ca.crt, path: ca.crt}
+              - {key: tls.crt, path: tls.crt}
+              - {key: tls.key, path: tls.key}
+        - name: routes
+          configMap: {name: tongmun-roleman-routes}
         - name: files
           persistentVolumeClaim: {claimName: tongmun-files}

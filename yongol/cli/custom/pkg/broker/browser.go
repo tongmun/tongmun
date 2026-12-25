@@ -46,6 +46,7 @@ type webService struct {
 }
 
 type browser struct {
+	roles *roleGate
 	host  string
 	apps  map[string]webService
 	order []string
@@ -57,6 +58,7 @@ type browser struct {
 }
 
 type webSession struct {
+	roleID    string
 	id, email string
 	life      context.Context
 	cancel    context.CancelCauseFunc
@@ -263,7 +265,7 @@ func (b *browser) exchange(w http.ResponseWriter, r *http.Request) {
 	raw := rand.Text()
 	key := digest([]byte(raw))
 	life, cancel := context.WithCancelCause(context.Background())
-	b.sessions[key] = &webSession{id, email, life, cancel}
+	b.sessions[key] = &webSession{roleID: rand.Text(), id: id, email: email, life: life, cancel: cancel}
 	b.spent[jti] = until
 	time.AfterFunc(time.Until(until), func() {
 		b.end(key, context.DeadlineExceeded)

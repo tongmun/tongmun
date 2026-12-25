@@ -21,6 +21,7 @@ import (
 	"net/netip"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -68,6 +69,12 @@ func (e *rejectedError) Error() string {
 	return fmt.Sprintf("통문 서버가 요청을 거절함: %q", e.Code)
 }
 
+// SubscriptionRule은 구독 주제의 수신 범위를 좁히는 Tangdown 문서다.
+type SubscriptionRule struct {
+	Topic    string `json:"topic"`
+	Tangdown string `json:"tangdown"`
+}
+
 // Config는 접속 하나의 설정이다. 토큰과 개인 키가 들어 있으므로 로그에 출력하지 않는다.
 type Config struct {
 	// URL은 ws[s]://host:port/ws 꼴이다. ws는 루프백 IP에만 쓸 수 있다.
@@ -78,6 +85,9 @@ type Config struct {
 	// Publish와 Subscribe는 발행하고 구독할 주제다.
 	Publish   []string
 	Subscribe []string
+	// SubscriptionRules가 nil이면 생략하고 빈 배열이면 기존 조건을 해제한다.
+	// 조건을 유지하려면 재접속할 때도 같은 문서를 전달해야 한다.
+	SubscriptionRules []SubscriptionRule
 	// RootCAs는 서버 인증서를 검증할 발급 기관이다. nil이면 시스템 목록을 쓴다.
 	RootCAs *x509.CertPool
 	// ClientCertificate는 wss에 꼭 필요하고 ws에는 쓸 수 없다. 접속할 때만 읽으므로
@@ -109,11 +119,12 @@ type MessageRef struct {
 }
 
 type registerFrame struct {
-	Type      string   `json:"type"`
-	Version   int      `json:"version"`
-	Instance  string   `json:"instance"`
-	Publish   []string `json:"publish"`
-	Subscribe []string `json:"subscribe"`
+	Type              string              `json:"type"`
+	Version           int                 `json:"version"`
+	Instance          string              `json:"instance"`
+	Publish           []string            `json:"publish"`
+	Subscribe         []string            `json:"subscribe"`
+	SubscriptionRules *[]SubscriptionRule `json:"subscription_rules,omitempty"`
 }
 
 type unregisterFrame struct {
@@ -210,10 +221,14 @@ func Connect(ctx context.Context, cfg Config) (*Client, error) {
 	if err := checkConfig(cfg); err != nil {
 		return nil, err
 	}
-	register, err := encodeFrame(registerFrame{
+	frame := registerFrame{
 		Type: "register", Version: protocolVersion, Instance: cfg.Instance,
 		Publish: append([]string{}, cfg.Publish...), Subscribe: append([]string{}, cfg.Subscribe...),
-	})
+	}
+	if cfg.SubscriptionRules != nil {
+		frame.SubscriptionRules = &cfg.SubscriptionRules
+	}
+	register, err := encodeFrame(frame)
 	if err != nil {
 		return nil, err
 	}
@@ -656,6 +671,21 @@ func checkConfig(cfg Config) error {
 			if topic == "" || !utf8.ValidString(topic) {
 				return errors.New("빈 주제나 UTF-8이 아닌 주제가 있음")
 			}
+		}
+	}
+	if len(cfg.SubscriptionRules) > 32 {
+		return errors.New("구독 조건은 최대 32개")
+	}
+	seen := make(map[string]bool)
+	total := 0
+	for _, rule := range cfg.SubscriptionRules {
+		if seen[rule.Topic] || !slices.Contains(cfg.Subscribe, rule.Topic) {
+			return errors.New("구독 조건 주제가 중복되거나 구독 목록에 없음")
+		}
+		seen[rule.Topic] = true
+		total += len(rule.Tangdown)
+		if len(rule.Tangdown) > 8192 || total > 65536 || !utf8.ValidString(rule.Tangdown) || strings.TrimSpace(rule.Tangdown) == "" {
+			return errors.New("구독 조건 문서가 비었거나 UTF-8 또는 크기 제한 위반")
 		}
 	}
 	return nil

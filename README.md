@@ -1,4 +1,4 @@
-# 통문(Tongmun) · v0.2.0
+# 통문(Tongmun) · v0.2.1
 
 통문(通文, Tongmun)은 외부 인증·인가와 서비스별 중계를 맡는 용골 기반 게이트웨이와 Go 클라이언트를 제공한다. 토문은 하나의 목표를 지속적으로 책임지고, 필요한 기능을 어떤 순서로 쓸지 결정하는 프로그램이다.
 
@@ -512,6 +512,10 @@ s.Report("success", map[string]int64{"pushed": 3, "skipped": 1})
 
 분리 검증에서는 합성 PostgreSQL에 통문 역할을 따로 두고 메시지·등록·배달 표의 SELECT 권한 없이 시험했다. 8443 기기 인증, 8444 키 위임, 지정 발행과 회신 필터, 권한 철회, 10·40·1024 MiB 파일의 해시 일치, 통문 중단 후 MsgMan 내부 직결을 확인했다. 브라우저 세션과 사용한 토큰 식별자는 프로세스 메모리에 보관한다. 여러 통문 인스턴스에서 세션과 재사용 차단 상태를 공유하지 않는다.
 
+### Go 구독 조건
+
+`Config.SubscriptionRules`는 구독 주제별 `SubscriptionRule{Topic, Tangdown}` 목록이다. `nil`은 등록 프레임에서 생략한다. MsgMan에 저장한 조건이 있으면 재접속 때 같은 문서를 다시 전달해야 한다. 빈 배열은 해당 신원의 기존 조건을 명시적으로 해제한다. 구독 목록에 있는 주제당 한 문서씩 32개까지, UTF-8로 한 건 8,192바이트, 합계 65,536바이트가 상한이다. 통문은 프레임 원문을 중계한다. 실제 규칙 해석과 새 메시지의 수신자 판정은 MsgMan이 맡는다. 지정·회신 대상이나 허용 주제 범위를 넓히지 않는다.
+
 ## 메시지 계약 v1
 
 ### 접속
@@ -543,7 +547,7 @@ WebSocket 텍스트 메시지 하나에 UTF-8 JSON 객체 하나를 담는다. �
 
 | 보내는 쪽 | `type` | 그 밖의 필드 | 성공 응답 |
 |---|---|---|---|
-| 토문 | `register` | `instance`, `publish`, `subscribe` | `registered` |
+| 토문 | `register` | `instance`, `publish`, `subscribe`, 선택 `subscription_rules` | `registered` |
 | 토문 | `unregister` | `instance` | `unregistered` |
 | 토문 | `publish` | `id`, `publisher`, `topic`, `occurred_at`, `subject`, `payload`, 답이면 `reply_to` | `accepted` |
 | 토문 | `ack` | `publisher`, `id` | `acked` |
@@ -723,6 +727,49 @@ Go SDK는 이 표의 wss `code`와 `버전 다름`, `모르는 종류`를 오류
 | 재접속 | 토문이 스스로 다시 접속할지, 접속 간격과 응답 제한 시간 |
 | 설정 | 각 토문의 연결 명령과 설정 방식. Go 공용 세션은 위 환경변수를 사용한다. |
 
+## 외부 요청과 RoleMan 인가
+
+0.2.1 서버 생성에는 작업별 `authz.json`과 `internal/oplog.TraceID`를 제공하는 용골이 필요하다. 앞선 버전의 생성기로는 이 소스의 서버를 빌드할 수 없다.
+
+통문은 외부 서비스 요청과 WSS 연결의 신원을 확인하고 기존 허용 범위를 검사한 뒤 RoleMan에 동기 인가를 요청한다. 서비스 중계와 MsgMan 위임은 해당 요청에 대한 명시적 허용이 있어야 시작한다. RoleMan의 자원 담당 서비스는 `tongmun`이다. 업무 데이터에 대한 권한과 메시지 주제 권한은 각 담당 서비스가 별도로 확인한다.
+
+| 설정 | 입력 |
+|---|---|
+| `TONGMUN_ROLEMAN_URL` | `https://roleman.roleman.svc:8443/v1/authorize`. 격리 시험은 루프백 IP와 전용 포트를 사용한다. |
+| `TONGMUN_ROLEMAN_CA` | RoleMan 서버 신뢰 CA PEM 파일 경로 |
+| `TONGMUN_ROLEMAN_CERT` | 통문 전용 클라이언트 인증서 PEM 파일 경로. CN과 유일한 DNS SAN은 모두 `tongmun` |
+| `TONGMUN_ROLEMAN_KEY` | 위 인증서의 개인 키 파일 경로 |
+| `TONGMUN_ROLEMAN_ROUTES` | 신뢰된 용골 생성물 전용 읽기 전용 디렉터리의 절대 경로 |
+
+해당 배포판의 용골이 출력한 `authz.json`을 서비스별로 `<service>.json` 이름으로 준비한다. 스키마는 `yongol-authz/v1`이다. `frontman.json`은 등록 이름 `front`에 대응한다. 통문 자체 키 API에는 `tongmun.json`이 필요하다. HTTP 메서드와 OpenAPI 경로가 일치해야 한다. 마지막 슬래시는 구분하며 정적 경로가 단일 구간 매개변수보다 우선한다. 관측 전용 경로는 작업을 부여하지 않는다. 등록 서비스와 인증서 설정은 기동 시 읽고 HTTP 작업 목록은 요청마다 확인한다.
+
+| 경로 | 확인한 주체와 세션 | 자원과 행위 |
+|---|---|---|
+| 브라우저 서비스 HTTPS | MFA가 유지된 사용자 이메일과 서버가 쿠키와 별도로 만든 세션 식별자 | `route/<등록 이름>`과 용골 `operation_id` |
+| APP·ADM의 `/ws/<등록 이름>` | 같은 브라우저 신원과 세션, 등록상 WS 허용 필수 | 같은 자원과 `connect` |
+| 외부 기기 mTLS `/ws` | 승인된 `tomun/<instance>`와 현재 승인 버전 | `route/tongmun`과 `connect` |
+| 운영자가 등록한 기기 키 `/ws` | 승인된 `tomun/<instance>`와 현재 승인 버전 | `route/tongmun`과 `connect` |
+| 프론티어 위임 키 `/ws` | `frontier/<instance>`와 승인 버전, 실제 소유자 이메일을 위임자로 대조 | `route/tongmun`과 `connectFrontier` |
+| `/v1/whoami`, 파일 API와 `/api/tongmun/` 대응 경로 | 동일한 기기 등록 또는 프론티어 위임 대조 | `route/tongmun`과 용골 `operation_id` |
+
+승인 버전은 `approval/<instance>/<xmin>`으로 현재 PostgreSQL 승인 행의 수명 안에서만 사용한다. 장기 고유 식별자로 보관하지 않는다. 키를 갱신하면 새 승인 버전에 맞춰 위임을 확인해야 한다. 로그인·인증 등록·세션 교환·로그아웃은 인증을 수립하거나 종료하는 기존 절차를 따른다. 폐쇄된 HTTPS 메시지 API는 계속 503을 반환한다. 쿠버토문이 MsgMan에 직접 접속하는 내부 연결은 이 중계 경로를 거치지 않는다.
+
+RoleMan에는 요청 식별자, 위 표의 신원과 작업, 통문에서 확인한 진입 조건, 빈 경로 목록만 전달한다. 원 요청의 본문, 쿼리, 쿠키, 토큰, 인증서 원문은 전달하지 않는다. 본문 내용이나 저장소 경로를 검사해야 하는 업무는 서비스가 별도로 인가한다. 미등록 작업과 거절은 403, 인가 서버 연결 실패·응답 불일치·2초 시간 초과는 503으로 차단한다. 브라우저와 기기 연결은 아래 절차로 권한을 갱신한다.
+
+### 기기 키와 위임 키
+
+`GET /v1/whoami`는 해당 키의 승인 분류를 `actor_kind`에 담는다. 기기에는 `tomun`, 프론티어에는 `frontier`를 반환한다. 이름·신청 주제·요청 헤더는 기기 분류의 근거로 쓰지 않는다.
+
+- 기기 등록은 운영자가 실제 기기와 소유자를 확인한 뒤 진행한다. [등록표](yongol/dbs/main/device_approvals.sql)에 현재 유효한 `tongmun.approvals`의 인스턴스, 소유자 ID, 키 해시, 현재 승인 행의 `xmin::text`를 데이터베이스 안에서 복사하고 유한한 만료 시각을 지정한다. 키와 해시를 화면이나 로그로 꺼내지 않는다. 운영 시 통문 실행 계정은 이 표에 조회 권한만 가져야 한다. 기존 DB는 소유자가 스키마와 권한을 먼저 준비한다.
+- 기기 등록의 회수는 `revoked_at`에 기록하고 행을 보존한다. 만료·회수·소유자 불일치·키 재발급·승인 버전 변경 시 401로 거절한다. 등록이 변경되면 기존 소켓도 종료한다. 기존 기기 이름을 프론티어로 재사용하지 않는다. 승인된 운영자만 등록을 갱신할 수 있다.
+- 기기 등록 이력이 없는 키는 별도 프론티어 신원과 현재 승인 행에 대한 위임이 RoleMan에서 확인되어야 한다. PhoneMan은 기기 등록과 직접 권한 부여가 끝난 뒤에만 전송한다. 앱에서 자체적으로 기기 권한을 부여할 수 없다.
+
+### 장기 연결의 회수와 요청 추적
+
+통문은 WSS 연결마다 신원 및 승인 상태를 500ms 주기로 재확인한다. 활성 연결은 통문 프로세스별로 내부 mTLS `GET /v1/version`의 정책 판만 최대 500ms 공유한다. 정책 변경을 확인하면 해당 연결에 대해 즉시 재인가한다. 같은 판에서는 55초 후 갱신하며 허용 기한은 RoleMan이 보낸 `valid_until`과 최대 60초 중 이른 시각이다. 만료 전 갱신이 되지 않거나 판 확인·인가가 실패하면 연결을 닫는다. 조회 주기와 네트워크 지연이 있어 정책 저장과 동시 종료는 보장하지 않는다.
+
+외부에서 보낸 `X-Tongmun-Trace-Id`는 신뢰하지 않는다. 용골이 통문 경계에서 생성한 32자리 소문자 16진 추적 ID를 RoleMan의 `request_id`와 중계 대상 서비스의 `X-Tongmun-Trace-Id`에 공통으로 사용한다. WSS 재인가에는 최초 연결 ID를 사용한다. 추적 ID에는 신원·세션·업무 내용을 넣지 않으며 인증에 쓰지 않는다.
+
 ## 브라우저와 서비스 권한
 
 통문은 용골이 만든 기존 HTTPS 서버(기본 8444)의 `OnHTTP` 훅으로 브라우저도 받는다. `TONGMUN_SERVICES`가 없으면 브라우저 경로는 열리지 않는다. 아래는 합성 값이다. 실제로는 같은 신뢰 경계의 내부 서비스와 허락할 이메일만 등록한다.
@@ -730,6 +777,7 @@ Go SDK는 이 표의 wss `code`와 `버전 다름`, `모르는 종류`를 오류
 ```json
 [
   {"name":"front","title":"첫 화면","group":"MAN","origin":"http://front.apps.svc:8080","emails":["one@example.org","two@example.org"]},
+  {"name":"pushman","title":"PushMan","group":"MAN","origin":"http://pushman-web.pushman.svc:8080","emails":["one@example.org"]},
   {"name":"office","title":"결재","group":"MAN","origin":"http://office.apps.svc:8080","emails":["one@example.org"],"subscribe":["ask"]},
   {"name":"erp","title":"ERP","group":"APP","origin":"http://erp.apps.svc:8080","emails":["one@example.org"],"ws":true},
   {"name":"release","title":"릴리즈 관리","group":"ADM","origin":"http://release.apps.svc:8080","emails":["two@example.org"]}
@@ -743,6 +791,12 @@ Go SDK는 이 표의 wss `code`와 `버전 다름`, `모르는 종류`를 오류
 - `/`, `/front`, `/front/`는 FrontMan으로, `/{서비스}/…`와 `/api/{서비스}/…`는 해당 서비스로 보낸다. `/api/tongmun/…`의 나머지 경로는 `/v1/…`과 같은 인증·권한 검사를 받는다. 브라우저 세션으로 기존 API 키나 클라이언트 인증서를 대신할 수 없다. 메시지 작업에는 WSS가 필요하다.
 - 프록시는 Host를 유지한다. 외부 쿠키·Authorization·전달자·통문 신원 헤더를 제거하고 `X-Tongmun-Email`을 넣는다. FrontMan에만 허용한 서비스의 `name`, `title`, `group`과 해당 MAN에 지정한 `subscribe`를 담은 배열을 UTF-8 JSON으로 만들어 패딩 없는 base64url `X-Tongmun-Services`로 준다. FrontMan 자신은 목록에서 뺀다.
 - **내부 서비스는 통문에서 온 요청만 받아야 한다.** 직접 접근이 가능하면 신원 헤더를 위조할 수 있다. 네트워크 경계를 별도로 적용해야 한다. 같은 출처의 스크립트는 로그인한 사람이 허용받은 다른 앱에도 요청할 수 있다. 신뢰할 수 없는 스크립트나 사용자 작성 HTML을 이 출처에 올리지 않는다.
+
+### PushMan 등록 예시
+
+위 예시에서 `one@example.org`만 FrontMan의 MAN 탭에서 PushMan을 연다. `GET /pushman/`은 화면, `GET /api/pushman/repos`는 저장소 목록, `PUT /api/pushman/policy`는 저장소 정책 변경 요청이다. 통문은 변경 시 동일한 HTTPS 출처를 확인하고 사용자 신원을 전달한다. 실제 변경 권한과 반출 방침은 PushMan에서 별도로 확인한다. 서비스 목록 등록만으로 GitHub를 연결하거나 반출을 승인하지 않는다.
+
+웹 기능이 준비된 PushMan에만 위 항목을 추가한다. 예시의 `pushman-web`은 통문에서만 닿는 내부 HTTP 서비스다. Git SSH 포트와 구분하고 GateMan에서 허용할 경로·메서드·쿼리를 PushMan 명세와 맞춘다. MAN 전용 웹소켓은 열지 않는다.
 
 ### 사용자 결정 요청
 

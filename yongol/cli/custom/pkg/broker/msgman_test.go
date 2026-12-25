@@ -170,13 +170,21 @@ func TestMsgManRelay(t *testing.T) {
 	server := s.start(t, db)
 	cert := s.ca.issue(identities(officeURI))
 	server.tls = s.with(cert)
+	s.roleDecision(t, "deny")
+	if _, status, _ := server.open("/ws", nil); status != 403 {
+		t.Fatal(status)
+	}
+	m.untouched()
+	s.roleDecision(t, "allow")
 	outer, status, err := server.open("/ws", nil)
 	if err != nil {
 		t.Fatal(status, err)
 	}
-	outer.send(officeRegister)
+	// 선택 필드를 포함한 원문도 재해석하지 않고 그대로 중계한다.
+	register := officeRegister[:len(officeRegister)-1] + `,"subscription_rules":[{"topic":"p","tangdown":"## tangdown:주제\n"}]}`
+	outer.send(register)
 	inner := m.link(cert)
-	inner.read(officeRegister)
+	inner.read(register)
 	pass(inner.peer, outer, officeRegistered)
 
 	payload := `{"z":18446744073709551616,"a":1.50,"키":"<&>"}`
@@ -347,7 +355,19 @@ func TestDeskGateway(t *testing.T) {
 			t.Fatal(status, test.status)
 		}
 	}
+	s.roleDecision(t, "deny")
+	if _, status, _ := desk.open("/ws", http.Header{"Authorization": bearer(key)}); status != 403 {
+		t.Fatal(status)
+	}
+	if status, _ := s.call(t, "GET", "/v1/whoami", key, ""); status != 403 {
+		t.Fatal(status)
+	}
+	if status, _ := s.call(t, "POST", "/v1/files", key, "skip-body"); status != 403 {
+		t.Fatal(status)
+	}
+	s.roleDecision(t, "allow")
 	m.untouched()
+	previous := ""
 	for _, token := range []string{key, keyPrefix + strings.Repeat("a", 64)} {
 		if token != key {
 			if err := grantAs(t, db, "개인", "책상", token, []string{"ask"}, []string{"answer"}, 0); err != nil {
@@ -355,6 +375,15 @@ func TestDeskGateway(t *testing.T) {
 			}
 		}
 		rev := one[string](t, db, "SELECT xmin::text FROM tongmun.approvals WHERE instance='책상'")
+		if previous == rev {
+			t.Fatal("재발급 후 승인 세대 유지")
+		}
+		if previous != "" {
+			if _, status, _ := desk.open("/ws", http.Header{"Authorization": bearer(key)}); status != 401 {
+				t.Fatal(status)
+			}
+		}
+		previous = rev
 		outer, status, err := desk.open("/ws", http.Header{"Authorization": bearer(token), "X-Tongmun-Instance": {"forged", "duplicate"}, "X-Tongmun-Principal": {"fake"}, "X-Tongmun-Revision": {"99"}, clientCertHeader: {"fake"}})
 		if err != nil {
 			t.Fatal(status, err)

@@ -80,18 +80,36 @@ func (b *browser) wrap(next http.Handler) http.Handler {
 			w.WriteHeader(401)
 			return
 		}
+		if ws && (!proxyWebSocket(r.Header) || r.Method != "GET") {
+			w.WriteHeader(400)
+			return
+		}
+		if b.roles == nil {
+			w.WriteHeader(503)
+			return
+		}
+		operation := "connect"
+		if !ws {
+			operation = b.roles.operation(name, r.Method, p)
+		}
+		q := roleCheck{Actor: user.email, Session: user.roleID, Resource: "route/" + name, Action: operation, Conditions: user.life.Err() == nil && app.permits(user.email, ws)}
+		q.lease = &roleLease{trace: requestTrace(ctx)}
+		if status := b.roles.check(ctx, q); status != 200 {
+			w.WriteHeader(status)
+			return
+		}
+		if user.life.Err() != nil {
+			w.WriteHeader(401)
+			return
+		}
 		if ws {
-			if !proxyWebSocket(r.Header) || r.Method != "GET" {
-				w.WriteHeader(400)
-				return
-			}
-			go b.monitor(ctx, browserKey(r), user, cancel)
+			go b.monitor(ctx, browserKey(r), user, cancel, q)
 		}
 		listing := ""
 		if name == "front" {
 			listing = b.listing(user.email)
 		}
-		proxyService(w, r.WithContext(ctx), app.target, user.email, listing, ws)
+		proxyService(w, r.WithContext(context.WithValue(ctx, proxyTrace{}, q.lease.trace)), app.target, user.email, listing, ws)
 	})
 }
 
@@ -168,7 +186,9 @@ func (b *browser) ownAPI(w http.ResponseWriter, r *http.Request, next http.Handl
 }
 
 // 허용 목록과 2단계 인증 등록이 유지되는 동안만 장기 연결을 둔다.
-func (b *browser) monitor(ctx context.Context, key string, user *webSession, cancel context.CancelCauseFunc) {
+func (b *browser) monitor(ctx context.Context, key string, user *webSession, cancel context.CancelCauseFunc, q roleCheck) {
+	expiry := time.AfterFunc(time.Until(q.lease.until), func() { cancel(context.DeadlineExceeded) })
+	defer expiry.Stop()
 	tick := time.NewTicker(recheck)
 	defer tick.Stop()
 	for {
@@ -181,6 +201,11 @@ func (b *browser) monitor(ctx context.Context, key string, user *webSession, can
 				cancel(err)
 				return
 			}
+			if active && !b.roles.current(ctx, q.lease, q) {
+				cancel(context.Canceled)
+				return
+			}
+			expiry.Reset(time.Until(q.lease.until))
 			if !active {
 				if ctx.Err() == nil {
 					b.end(key, context.Canceled)

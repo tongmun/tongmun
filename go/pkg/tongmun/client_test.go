@@ -225,6 +225,59 @@ func TestRegisterFrame(t *testing.T) {
 	}
 }
 
+func TestSubscriptionRulesReconnect(t *testing.T) {
+	got := make(chan map[string]any, 3)
+	cfg := testConfig(serve(t, handler(t, func(p *peer) { got <- p.register(); p.untilClosed() })))
+	cfg.Subscribe = []string{"t.in"}
+	doc := "## tangdown:주제\n- 이 문서는 `policy` 의 `Subscription` 이다\n" +
+		"## tangdown:참조\n- `비교` 는 `tangstd/expression` 에서 참조한다\n" +
+		"## tangdown:규칙\n- `대상` 은 {value: 맥락[\"payload\"][\"type\"], target: \"decision_required\"} 을 기준으로 하는 `비교`.`Equals` 쓰는 규칙이다\n" +
+		"## tangdown:사안\n- `수신` 의 경우에\n  1. `대상` 은 일반 규칙이다\n"
+	cfg.SubscriptionRules = []SubscriptionRule{{Topic: "t.in", Tangdown: doc}}
+	for i := 0; i < 3; i++ {
+		want := []any{map[string]any{"topic": "t.in", "tangdown": doc}}
+		if i == 2 {
+			cfg.SubscriptionRules = []SubscriptionRule{}
+			want = []any{}
+		}
+		c, err := Connect(testContext(t), cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.Close()
+		if !reflect.DeepEqual((<-got)["subscription_rules"], want) {
+			t.Fatal("등록 조건 전송 불일치")
+		}
+	}
+}
+
+func TestSubscriptionRuleLimits(t *testing.T) {
+	cfg := testConfig("ws://127.0.0.1:1234/ws")
+	for _, topic := range "abcdefghijklmnopqrstuvwxyzABCDEFG" {
+		cfg.Subscribe = append(cfg.Subscribe, string(topic))
+	}
+	if err := checkConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	for _, rules := range [][]SubscriptionRule{
+		{{"other", "x"}}, {{"a", "x"}, {"a", "y"}}, {{"a", " "}}, {{"a", "\xff"}}, {{"a", strings.Repeat("한", 2731)}},
+	} {
+		cfg.SubscriptionRules = rules
+		if checkConfig(cfg) == nil {
+			t.Fatal("잘못된 구독 조건 통과")
+		}
+	}
+	for _, size := range []int{1, 8192} {
+		cfg.SubscriptionRules = nil
+		for i, topic := range cfg.Subscribe {
+			cfg.SubscriptionRules = append(cfg.SubscriptionRules, SubscriptionRule{topic, strings.Repeat("x", size)})
+			if (checkConfig(cfg) == nil) != (i < 32 && (i+1)*size <= 65536) {
+				t.Fatal(i, size)
+			}
+		}
+	}
+}
+
 func TestRegisterRejected(t *testing.T) {
 	closed := make(chan struct{})
 	url := serve(t, handler(t, func(p *peer) {

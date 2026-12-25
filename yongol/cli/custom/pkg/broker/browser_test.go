@@ -39,10 +39,16 @@ func TestBrowserGateway(t *testing.T) {
 	certified(t, db, "office", officeURI, []string{"ask", "other"}, []string{})
 	s := secure(t)
 	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if len(r.Header.Values(traceHeader)) != 1 || r.Header.Get(traceHeader) != s.lastTrace.Load() {
+			t.Error("missing or unrelated trace")
+		}
 		if r.Header.Get("Cookie") != "" || r.Header.Get("Authorization") != "" || r.Header.Get("X-Tongmun-Email") != one || r.Host != s.httpsAt {
 			t.Errorf("unsafe forwarded credentials")
 			w.WriteHeader(500)
 			return
+		}
+		if r.URL.Path == "/api/pushman/policy" && (r.Method != "PUT" || r.Header.Get("Origin") != s.https) {
+			t.Error("PushMan 정책 변경의 메서드 또는 출처가 달라졌다")
 		}
 		if r.URL.Path == "/ws/erp" {
 			c, err := websocket.Accept(w, r, nil)
@@ -61,7 +67,9 @@ func TestBrowserGateway(t *testing.T) {
 	defer mock.Close()
 	apps, _ := json.Marshal([]webService{
 		{Name: "front", Group: "MAN", Title: "Front", Origin: mock.URL, Emails: []string{one, two}},
+		{Name: "trman", Group: "MAN", Title: "TRMan", Origin: mock.URL, Emails: []string{one}},
 		{Name: "msgman", Group: "MAN", Title: "MsgMan", Origin: mock.URL, Emails: []string{one}},
+		{Name: "pushman", Group: "MAN", Title: "PushMan", Origin: mock.URL, Emails: []string{one}},
 		{Name: "office", Group: "MAN", Title: "Office", Origin: mock.URL, Emails: []string{one}, Subscribe: []string{"ask"}},
 		{Name: "erp", Group: "APP", Title: "ERP", Origin: mock.URL, Emails: []string{one}, WS: true},
 		{Name: "release", Group: "ADM", Title: "Release", Origin: mock.URL, Emails: []string{two}},
@@ -80,9 +88,17 @@ func TestBrowserGateway(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		req.Header.Set("Origin", origin)
+		if origin != "" {
+			req.Header.Set("Origin", origin)
+		}
+		if method == "GET" && origin == "" {
+			req.Header.Set("Sec-Fetch-Site", "cross-site")
+			req.Header.Set("Sec-Fetch-Mode", "navigate")
+			req.Header.Set("Sec-Fetch-Dest", "document")
+		}
 		req.Header.Set("Authorization", "Bearer "+token)
 		req.Header.Set("X-Tongmun-Email", "forged")
+		req.Header.Set(traceHeader, strings.Repeat("a", 32))
 		req.Header.Set("X-Tongmun-Services", "forged")
 		if cookie != nil {
 			req.AddCookie(cookie)
@@ -141,13 +157,22 @@ func TestBrowserGateway(t *testing.T) {
 	}
 	request("POST", "/api/tongmun/session", token, s.https, a, 401)
 	b := session(browserToken(t, "b", two, true), s.https, 204)
+	get("/api/front/unknown", a, 403)
+	request("POST", "/api/front/home", "", s.https, a, 403)
+	for _, tc := range []struct {
+		decision string
+		status   int
+	}{{"deny", 403}, {"insufficient", 403}, {"unknown", 503}, {"wrong", 503}, {"unavailable", 503}, {"allow", 200}} {
+		s.roleDecision(t, tc.decision)
+		request("POST", "/api/trman/change", "", s.https, a, tc.status)
+	}
 	for _, path := range []string{"/", "/front", "/front/", "/api/front/home"} {
 		body := get(path, a, 200)
-		if !strings.Contains(body, `"subscribe":["ask"]`) || !strings.Contains(body, "office") || !strings.Contains(body, "erp") || strings.Contains(body, "release") {
+		if !strings.Contains(body, `"subscribe":["ask"]`) || !strings.Contains(body, "office") || !strings.Contains(body, "pushman") || !strings.Contains(body, "erp") || strings.Contains(body, "release") {
 			t.Fatal(body)
 		}
 	}
-	for _, path := range []string{"/office/", "/api/erp/orders?q=1"} {
+	for _, path := range []string{"/office/", "/api/erp/orders?q=1", "/pushman/", "/api/pushman/repos"} {
 		if body := get(path, a, 200); body != path {
 			t.Fatal(body)
 		}
@@ -156,6 +181,22 @@ func TestBrowserGateway(t *testing.T) {
 		t.Fatal(body)
 	}
 	get("/msgman/", b, 403)
+	get("/pushman/", b, 403)
+	get("/api/pushman/repos", b, 403)
+	get("/ws/pushman", a, 403)
+	// 외부 계정 승인 후 돌아오는 문서 탐색을 중계한다. 코드 검증은 PushMan의 몫이다.
+	const callbackPath = "/pushman/?code=synthetic-code&state=synthetic-state"
+	if body, _ := request("GET", callbackPath, "", "", a, 200); body != callbackPath {
+		t.Fatal(body)
+	}
+	const policyPath = "/api/pushman/policy"
+	request("PUT", policyPath, "", s.https, b, 403)
+	request("PUT", policyPath, "", "", a, 403)
+	request("PUT", policyPath, "", "https://other.test", a, 403)
+	request("PUT", policyPath, "", s.https, nil, 401)
+	if body, _ := request("PUT", policyPath, "", s.https, a, 200); body != policyPath {
+		t.Fatal(body)
+	}
 	get("/ws/msgman", a, 403)
 	get("/release/", a, 403)
 	get("/api/tongmun/whoami", a, 401)
@@ -203,6 +244,15 @@ func TestBrowserGateway(t *testing.T) {
 
 	do(t, db, "ALTER TABLE tongmun.unavailable RENAME TO user_mfa")
 	get("/api/front/home", a, 200)
+	revoked := dial("/ws/erp", a)
+	read(revoked, "erp")
+	s.roleDecision(t, "deny")
+	wait, stop := context.WithTimeout(t.Context(), 4*time.Second)
+	defer stop()
+	if _, _, err := revoked.Read(wait); err == nil || wait.Err() != nil {
+		t.Fatal("인가 회수 후 연결 유지")
+	}
+	s.roleDecision(t, "allow")
 	erp := dial("/ws/erp", a)
 	read(erp, "erp")
 	request("POST", "/api/tongmun/logout", "", "https://other.test", a, 403)
@@ -229,7 +279,7 @@ func TestBrowserUnavailableDB(t *testing.T) {
 	r.AddCookie(&http.Cookie{Name: webCookie, Value: "a"})
 	ctx, cancel := context.WithCancelCause(t.Context())
 	defer cancel(nil)
-	user := &webSession{"id", "one@example.org", ctx, cancel}
+	user := &webSession{roleID: "test", id: "id", email: "one@example.org", life: ctx, cancel: cancel}
 	key := browserKey(r)
 	b.sessions[key] = user
 	do(t, b.db, "ALTER TABLE tongmun.user_mfa RENAME TO unavailable")

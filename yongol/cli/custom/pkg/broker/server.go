@@ -88,6 +88,7 @@ func Open(c tm.Context, _ tm.Backing) error {
 	if err != nil {
 		return err
 	}
+	roles := roleSettings()
 	web, err := browserSettings()
 	if err != nil {
 		return err
@@ -123,6 +124,12 @@ func Open(c tm.Context, _ tm.Backing) error {
 		if gateway == nil || !secure {
 			return &async.Refusal{Status: 503, Code: "unavailable", Message: "Service Unavailable"}
 		}
+		a := client["credential"].(credential)
+		a.lease = &roleLease{trace: requestTrace(r.Context())}
+		client["credential"] = a
+		if err := roles.connect(r.Context(), client["instance"].(string), a); err != nil {
+			return err
+		}
 		client["leaf"] = r.TLS.PeerCertificates[0].Raw
 		return nil
 	})
@@ -133,6 +140,7 @@ func Open(c tm.Context, _ tm.Backing) error {
 			return errMsgman
 		}
 		h := http.Header{}
+		h.Set(traceHeader, a.lease.trace)
 		h.Set(forwardedCert, base64.StdEncoding.EncodeToString(raw))
 		inner, err := gateway.dial(ctx, h)
 		if err != nil {
@@ -144,14 +152,17 @@ func Open(c tm.Context, _ tm.Backing) error {
 	if secure {
 		if web != nil {
 			web.db = db
+			web.roles = roles
 		}
 		life, stop := context.WithCancel(ctx)
 		desk := async.NewHub(nil, nil) // 8444의 키 전용 연결만 맡는다
 		serve.OnHTTP(func(next http.Handler) http.Handler {
+			next = roles.keyAPI(db, next)
 			if web != nil {
 				next = web.wrap(next)
 			}
 			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				r.Header.Del(traceHeader)
 				if r.URL.Path == "/ws" {
 					gateway.desk(desk, life, db, w, r)
 					return
@@ -159,7 +170,7 @@ func Open(c tm.Context, _ tm.Backing) error {
 				next.ServeHTTP(w, r)
 			})
 		})
-		opened.Store(&door{db: db, closing: life.Done(), stop: stop, desk: desk, files: files, web: web})
+		opened.Store(&door{roles: roles, db: db, closing: life.Done(), stop: stop, desk: desk, files: files, web: web})
 		if files != nil {
 			go tidyFiles(ctx, db, files)
 		}
@@ -208,6 +219,9 @@ func approve(db *pgxpool.Pool, r *http.Request, client map[string]any) error {
 }
 
 type credential struct {
+	lease               *roleLease
+	deviceRevision      string
+	owner               string
 	revision, principal string
 	hash, cert, uri     string
 	until               time.Time
@@ -262,16 +276,18 @@ func (a *credential) initial(ctx context.Context, db *pgxpool.Pool) (string, err
 func (a *credential) identity(ctx context.Context, db *pgxpool.Pool) (string, error) {
 	c, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	var id, revision string
+	var id, revision, device string
 	var s standing
-	err := db.QueryRow(c, `SELECT instance,xmin::text,COALESCE(owner,instance),`+standingColumns+` FROM tongmun.approvals WHERE `+matchCredential, a.hash, a.uri, a.cert).Scan(append([]any{&id, &revision, &a.principal}, s.fields()...)...)
+	err := db.QueryRow(c, `SELECT instance,xmin::text,COALESCE(owner,instance),`+deviceProjection+`,`+standingColumns+` FROM tongmun.approvals WHERE `+matchCredential, a.hash, a.uri, a.cert).Scan(append([]any{&id, &revision, &a.principal, &device}, s.fields()...)...)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return "", err
 	}
 	if a.revision == "" {
 		a.revision = revision
+		a.deviceRevision = device
 	}
-	ok := err == nil && s.live() && revision == a.revision && id != "" && (a.cert == "" || time.Now().Before(a.until))
+	a.owner = s.email
+	ok := err == nil && device != "blocked" && device == a.deviceRevision && s.live() && revision == a.revision && id != "" && (a.cert == "" || time.Now().Before(a.until))
 	facts := tm.NewContext()
 	facts.Set("connection", map[string]any{"authenticated": ok})
 	if v, _ := policy.CheckingJeopsokHeoyong(facts, nil); v > 0 {
@@ -291,7 +307,7 @@ var Funcs = tm.Registry{
 	"Open":         {Fn: Open, Usage: ""},
 	"Close":        {Fn: Close, Usage: ""},
 	"Receive":      {Fn: Receive, Usage: "in:\n  connection: string\nout:\n  instance: string\n  publisher: string\n  id: string\n"},
-	"Whoami":       {Fn: Whoami, Usage: "out:\n  name: string\n  publish: \"[]string\"\n  subscribe: \"[]string\"\n  expires-at: any\n"},
+	"Whoami":       {Fn: Whoami, Usage: "out:\n  name: string\n  actor-kind: string\n  publish: \"[]string\"\n  subscribe: \"[]string\"\n  expires-at: any\n"},
 	"Publish":      {Fn: Publish, Usage: "in:\n  request: map[string]any\nout:\n  status: string\n  publisher: string\n  id: string\n"},
 	"Deliveries":   {Fn: Deliveries, Usage: "in:\n  request: map[string]any\nout:\n  body: string\n"},
 	"Ack":          {Fn: Ack, Usage: "in:\n  request: map[string]any\nout:\n  status: string\n  publisher: string\n  id: string\n"},

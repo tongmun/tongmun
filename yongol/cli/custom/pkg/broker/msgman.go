@@ -136,11 +136,19 @@ func (g *msgmanGateway) desk(hub *async.Hub, life context.Context, db *pgxpool.P
 			return unavailable
 		}
 		d := opened.Load()
-		if d == nil || !d.waits.enter(id) {
+		if d == nil {
+			return unavailable
+		}
+		a.lease = &roleLease{trace: requestTrace(r.Context())}
+		if err := d.roles.connect(ctx, id, a); err != nil {
+			return err
+		}
+		if !d.waits.enter(id) {
 			return &async.Refusal{Status: 429, Code: "rate_limit_exceeded"}
 		}
 		instance, leave = id, func() { d.waits.leave(id) }
 		h := http.Header{}
+		h.Set(traceHeader, a.lease.trace)
 		for name, value := range map[string]string{"Instance": id, "Principal": a.principal, "Revision": a.revision} {
 			h.Set("X-Tongmun-"+name, base64.RawURLEncoding.EncodeToString([]byte(value)))
 		}
@@ -164,6 +172,12 @@ func bridge(parent context.Context, db *pgxpool.Pool, a credential, instance str
 	var running sync.WaitGroup
 	defer running.Wait()
 	ctx, cancel := context.WithCancel(context.WithoutCancel(parent))
+	if a.lease == nil || !time.Now().Before(a.lease.until) {
+		cancel()
+		return errExpired
+	}
+	cutoff := time.AfterFunc(time.Until(a.lease.until), cancel)
+	defer cutoff.Stop()
 	defer cancel()
 	defer func() {
 		if outcome != nil {
@@ -220,9 +234,11 @@ func bridge(parent context.Context, db *pgxpool.Pool, a credential, instance str
 			if err != nil {
 				return errMsgman
 			}
-			if id != instance {
+			d := opened.Load()
+			if id != instance || d == nil || !d.roles.current(ctx, a.lease, a.role(id, a.lease.action)) {
 				return revoke()
 			}
+			cutoff.Reset(time.Until(a.lease.until))
 		case err := <-result:
 			if errors.Is(err, errExpired) || websocket.CloseStatus(err) == websocket.StatusPolicyViolation {
 				return revoke()

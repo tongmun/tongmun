@@ -42,6 +42,14 @@ CREATE TABLE IF NOT EXISTS tongmun.users (
 );
 ALTER TABLE tongmun.approvals ADD COLUMN IF NOT EXISTS file_limit bigint NOT NULL DEFAULT 41943040 CHECK (file_limit BETWEEN 0 AND 1073741824);
 ALTER TABLE tongmun.approvals ADD COLUMN IF NOT EXISTS owner text REFERENCES tongmun.users (id);
+CREATE TABLE IF NOT EXISTS tongmun.device_approvals (
+    instance TEXT PRIMARY KEY,
+    owner TEXT NOT NULL,
+    token_hash TEXT NOT NULL UNIQUE, -- @sensitive
+    approval_revision TEXT NOT NULL,
+    revoked_at TIMESTAMPTZ, -- @nullable
+    expires_at TIMESTAMPTZ NOT NULL CHECK (isfinite(expires_at))
+);
 `
 
 const loginSchema = `
@@ -91,7 +99,7 @@ const (
 	approvalReady = `to_regclass('tongmun.approvals') IS NOT NULL`
 	loginReady    = `to_regclass('tongmun.user_mfa') IS NOT NULL AND to_regclass('tongmun.mfa_backup_codes') IS NOT NULL
    AND to_regclass('tongmun.key_requests') IS NOT NULL AND to_regclass('tongmun.files') IS NOT NULL
-   AND to_regclass('tongmun.users') IS NOT NULL`
+   AND to_regclass('tongmun.users') IS NOT NULL AND to_regclass('tongmun.device_approvals') IS NOT NULL`
 	approvalColumns = `attrelid = to_regclass('tongmun.approvals') AND attname IN ('owner','file_limit')`
 )
 
@@ -104,7 +112,12 @@ type reason struct {
 	holds check
 }
 
+const deviceProjection = `COALESCE((SELECT CASE WHEN d.owner=approvals.owner AND d.token_hash=approvals.token_hash
+ AND d.approval_revision=approvals.xmin::text AND d.expires_at>clock_timestamp() AND d.revoked_at IS NULL THEN d.xmin::text ELSE 'blocked' END
+ FROM tongmun.device_approvals d WHERE d.instance=approvals.instance AND approvals.token_hash IS NOT NULL),'')`
+
 type approval struct {
+	deviceRevision     string
 	fileLimit          int64
 	valid              bool
 	publish, subscribe []string
@@ -150,17 +163,17 @@ func authenticate(ctx context.Context, tx pgx.Tx, instance string, acred credent
 		return a, err
 	}
 	err := tx.QueryRow(ctx, `
-		SELECT publish, subscribe, file_limit, CASE WHEN isfinite(expires_at) THEN expires_at END, `+standingColumns+`
+		SELECT `+deviceProjection+`, publish, subscribe, file_limit, CASE WHEN isfinite(expires_at) THEN expires_at END, `+standingColumns+`
 		FROM tongmun.approvals
 		WHERE instance = $4 AND xmin::text=$5 AND `+matchCredential, acred.hash, acred.uri, acred.cert, instance, acred.revision).
-		Scan(append([]any{&a.publish, &a.subscribe, &a.fileLimit, &a.expires}, s.fields()...)...)
+		Scan(append([]any{&a.deviceRevision, &a.publish, &a.subscribe, &a.fileLimit, &a.expires}, s.fields()...)...)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return approval{}, nil
 	}
 	if err != nil {
 		return approval{}, err
 	}
-	a.valid = s.live()
+	a.valid = s.live() && a.deviceRevision != "blocked"
 	return a, nil
 }
 

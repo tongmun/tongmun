@@ -145,6 +145,9 @@ func proxyService(w http.ResponseWriter, r *http.Request, target *url.URL, email
 				p.Out.Header.Set("Upgrade", "websocket")
 			}
 			p.Out.Header.Set("X-Tongmun-Email", email)
+			if trace, _ := r.Context().Value(proxyTrace{}).(string); trace != "" {
+				p.Out.Header.Set(traceHeader, trace)
+			}
 			if services != "" {
 				p.Out.Header.Set("X-Tongmun-Services", services)
 			}

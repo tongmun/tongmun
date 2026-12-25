@@ -8,4 +8,11 @@
 - `tongmun-server-tls`, `tongmun-delegation-tls` 및 `tongmun-client-ca.client-ca.crt`가 필요하다. `tongmun-msgman-ca`, `tongmun-postgres-ca`, `tongmun-web-ca` ConfigMap은 각각 `ca.crt`를 제공한다. MsgMan의 위임 지문, 인증서 DNS 이름, PostgreSQL verify-full, 실제 OAuth 설정과 통신 허용 범위를 별도로 확인한다.
 - 전용 `tongmun-files` PVC의 자료는 재실행해도 유지한다. 두 인스턴스가 공유하지 않도록 Recreate를 쓴다. TCP 준비 확인은 로그인·위임·감사 성공 증명이 아니다. 실센서와 독립 감사 증거가 갖춰져야 검증 Job이 성공한다.
 
-검증 범위는 로컬 렌더링과 합성 설치 계획, 오프라인 이미지까지다. 실제 클러스터 설치, 인증서 발급, 외부 공개는 수행하지 않았다.
+## RoleMan 연동 사전 조건
+
+- `tongmun` 네임스페이스에 전용 Secret `tongmun-roleman-tls`의 `ca.crt`, `tls.crt`, `tls.key`와 ConfigMap `tongmun-roleman-routes`를 사전 준비한다. Secret과 ConfigMap은 이 오버레이에서 발급하거나 덮어쓰지 않는다. 없으면 볼륨이 준비되지 않아 통문 파드가 시작하지 못한다.
+- CA는 RoleMan 서버를 검증한다. 클라이언트 인증서의 CN과 유일한 DNS SAN은 모두 `tongmun`이어야 한다. 통문에서 `roleman.roleman.svc:8443`으로 통신할 수 있어야 한다. 이 오버레이는 외부 수신 범위를 넓히지 않는다.
+- ConfigMap의 키는 용골의 실제 서비스별 `authz.json`을 담은 `frontman.json`, `roleman.json`, `trman.json`, `tongmun.json` 및 등록 서비스별 파일 이름이다. 파일과 서버 이미지가 같은 명세 판에서 생성됐는지 확인한다. 최초 관리자에게 FrontMan 홈과 RoleMan 관리 화면·조회·저장에 필요한 작업을 미리 부여하고, 설치 검증에 필요한 TRMan 카탈로그 권한도 확인한다. 서비스 목록과 RoleMan 정책이 모두 허용해야 한다.
+- RoleMan 기동과 정책 초기화는 이 오버레이가 수행하지 않는다. 필수 작업 목록이나 인가가 없으면 정상 접근이 막혀 설치 실증도 끝나지 않는다. 기존 고정 이미지와 오프라인 묶음에는 이번 소스 변경이 들어 있지 않다. 새 이미지와 다이제스트, 렌더링 결과를 함께 갱신한 뒤 사용한다. [통문 인가 계약](../../README.md#외부-요청과-roleman-인가)을 따른다.
+
+검증 범위는 로컬 렌더링과 합성 설치 계획, 기존 오프라인 이미지까지다. 실제 클러스터 설치, 인증서 발급, 외부 공개는 수행하지 않았다.

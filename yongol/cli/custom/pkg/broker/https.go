@@ -21,6 +21,7 @@ const keyPrefix = "tmk1_"
 
 // door는 https 문의 작업이 쓰는 저장소다. closing이 닫히면 기다리던 조회를 끝낸다.
 type door struct {
+	roles   *roleGate
 	web     *browser
 	db      *pgxpool.Pool
 	closing <-chan struct{}
@@ -177,7 +178,11 @@ func Whoami(c tm.Context, b tm.Backing) error {
 	if acl.expires != nil {
 		expires = acl.expires.UTC().Format(time.RFC3339Nano)
 	}
-	return set(c, b, map[string]any{"name": a.name, "publish": acl.publish, "subscribe": acl.subscribe, "expires-at": expires})
+	kind := "frontier"
+	if acl.deviceRevision != "" {
+		kind = "tomun"
+	}
+	return set(c, b, map[string]any{"actor-kind": kind, "name": a.name, "publish": acl.publish, "subscribe": acl.subscribe, "expires-at": expires})
 }
 
 func set(c tm.Context, b tm.Backing, out map[string]any) error {
