@@ -105,6 +105,7 @@ func store(t *testing.T) *pgxpool.Pool {
 	if err := setup(t.Context(), db); err != nil {
 		t.Fatal(err)
 	}
+	do(t, db, legacyViews)
 	do(t, db, `INSERT INTO tongmun.users (id, issuer, subject, email) VALUES ('u1', 'i', 's', 'e')`)
 	opened.Store(&door{db: db, closing: make(chan struct{})})
 	t.Cleanup(func() { opened.Store(nil) })
@@ -154,9 +155,9 @@ type operation struct {
 
 var (
 	opWhoami     = operation{Whoami, []string{"name", "publish", "subscribe", "expires-at"}}
-	opPublish    = operation{Publish, []string{"status", "publisher", "id"}}
-	opDeliveries = operation{Deliveries, []string{"body"}}
-	opAck        = operation{Ack, []string{"status", "publisher", "id"}}
+	opPublish    = operation{legacyPublish, []string{"status", "publisher", "id"}}
+	opDeliveries = operation{legacyDeliveries, []string{"body"}}
+	opAck        = operation{legacyAck, []string{"status", "publisher", "id"}}
 )
 
 // call은 생성 서버가 하듯 키를 먼저 확인하고 작업을 부른다. code는 거절 사유다.
@@ -536,6 +537,37 @@ func TestSetupUpgrades(t *testing.T) {
 	}
 }
 
+// 게이트웨이는 원장 없이 시작하고, 다시 시작해도 원장을 만들지 않는다.
+func TestSetupGatewayLeavesLedgerOut(t *testing.T) {
+	db := empty(t)
+	t.Setenv("PGHOST", scratch)
+	t.Setenv("PGUSER", "postgres")
+	t.Setenv("PGDATABASE", one[string](t, db, `SELECT current_database()`))
+	t.Setenv("PGPASSFILE", "/dev/null")
+	t.Setenv("PGPORT", "5432")
+	for range 2 {
+		started, err := database(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		started.Close()
+		expect(t, one[string](t, db, `SELECT string_agg(tablename, ' ' ORDER BY tablename COLLATE "C") FROM pg_tables WHERE schemaname = 'tongmun'`),
+			"approvals files key_requests mfa_backup_codes user_mfa users")
+		if !one[bool](t, db, gatewayComplete) {
+			t.Fatal("갖춘 저장소를 덜 갖췄다고 봅니다")
+		}
+	}
+	// 원장이 이미 있는 경우에도 통문은 그 구조나 자료를 바꾸지 않는다.
+	do(t, db, `CREATE TABLE tongmun.messages (existing text);
+		INSERT INTO tongmun.messages VALUES ('kept')`)
+	started, err := database(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	started.Close()
+	expect(t, one[string](t, db, `SELECT existing FROM tongmun.messages`), "kept")
+}
+
 func replyTo(publisher, id string) string {
 	return fmt.Sprintf(`,"reply_to":{"publisher":%q,"id":%q}`, publisher, id)
 }
@@ -699,112 +731,4 @@ func TestStrayReplyIsNeverDelivered(t *testing.T) {
 	do(t, db, `UPDATE tongmun.deliveries SET acked_at = now() WHERE instance = 'stray' AND id = 'a'`)
 	want(t, opAck, stray, `{"publisher":"worker","id":"a"}`, 404, "delivery_not_found")
 
-	wired := launch(t, db).connect(token)
-	wired.send(`{"type":"register","version":1,"instance":"wired","publish":[],"subscribe":["answer"]}`)
-	wired.read(`{"type":"registered","version":1,"instance":"wired"}`)
-	wired.read(`{"type":"delivery","version":1,"publisher":"worker","id":"event","topic":"answer","occurred_at":"2026-12-24T09:10:00.5+09:00","subject":"s","payload":{}}`)
-	wired.send(`{"type":"ack","version":1,"publisher":"worker","id":"a"}`)
-	wired.read(`{"type":"error","version":1,"code":"확인할 배달 없음"}`)
-}
-
-// 요청자와 처리자가 모두 wss인 경우다. 요청자가 없는 동안 온 답은 다시 붙으면 받는다.
-func TestReplyOverWebSocket(t *testing.T) {
-	db := store(t)
-	names := []string{"ann", "bob", "worker"}
-	token := func(name string) string { return strings.Repeat(name[:1], 64) }
-	for _, name := range names {
-		publish, subscribe := "{ask}", "{answer}"
-		if name == "worker" {
-			publish, subscribe = subscribe, publish
-		}
-		do(t, db, `INSERT INTO tongmun.approvals (instance, token_hash, expires_at, publish, subscribe) VALUES ($1, $2, 'infinity', $3::text::text[], $4::text::text[])`, name, digest([]byte(token(name))), publish, subscribe)
-	}
-	server := launch(t, db)
-	open := func(name string) peer {
-		publish, subscribe := "ask", "answer"
-		if name == "worker" {
-			publish, subscribe = subscribe, publish
-		}
-		p := server.connect(token(name))
-		p.send(fmt.Sprintf(`{"type":"register","version":1,"instance":%q,"publish":[%q],"subscribe":[%q]}`, name, publish, subscribe))
-		p.read(fmt.Sprintf(`{"type":"registered","version":1,"instance":%q}`, name))
-		return p
-	}
-	ann, bob, worker := open("ann"), open("bob"), open("worker")
-	body := `"topic":"%s","occurred_at":"2026-12-24T09:10:00Z","subject":"s","payload":{}`
-	ann.send(`{"type":"publish","version":1,"publisher":"ann","id":"q",` + fmt.Sprintf(body, "ask") + `}`)
-	ann.read(`{"type":"accepted","version":1,"instance":"ann","publisher":"ann","id":"q"}`)
-	worker.read(`{"type":"delivery","version":1,"publisher":"ann","id":"q",` + fmt.Sprintf(body, "ask") + `}`)
-	ann.ws.CloseNow()
-	answer := `"version":1,"publisher":"worker","id":"a",` + fmt.Sprintf(body, "answer") + replyTo("ann", "q") + `}`
-	worker.send(`{"type":"publish",` + answer)
-	worker.read(`{"type":"accepted","version":1,"instance":"worker","publisher":"worker","id":"a"}`)
-	expect(t, holders(t, db, "worker", "a"), "ann")
-	for range 2 {
-		ann = open("ann")
-		ann.read(`{"type":"delivery",` + answer)
-		ann.ws.CloseNow()
-	}
-	ann = open("ann")
-	ann.read(`{"type":"delivery",` + answer)
-	ann.send(`{"type":"ack","version":1,"publisher":"worker","id":"a"}`)
-	ann.read(`{"type":"acked","version":1,"publisher":"worker","id":"a"}`)
-	time.Sleep(600 * time.Millisecond) // 배달이 있다면 다음 주기에 온다
-	bob.silent()
-	ann.silent()
-}
-
-// 같은 메시지가 두 문의 구독자에게 가고, 한쪽의 조회와 확인이 다른 쪽을 바꾸지 않는다.
-func TestDoorsShareMessagesNotState(t *testing.T) {
-	db := store(t)
-	ask := grant(t, db, "ask", []string{"q"}, []string{"q", "r"})
-	token := strings.Repeat("x", 64)
-	do(t, db, `INSERT INTO tongmun.approvals (instance, token_hash, expires_at, publish, subscribe) VALUES ('bot', $1, 'infinity', '{r}', '{q}')`, digest([]byte(token)))
-	server := launch(t, db)
-	dial := func(token string) (peer, int) { return server.dial(token) }
-	if _, status := dial(ask); status != 401 {
-		t.Fatal("https 문의 키로 구독 연결이 열렸습니다:", status)
-	}
-	register := `{"type":"register","version":1,"instance":"bot","publish":["r"],"subscribe":["q"]}`
-	bot, _ := dial(token)
-	bot.send(register)
-	bot.read(`{"type":"registered","version":1,"instance":"bot"}`)
-
-	want(t, opPublish, ask, message("q1", "q", `{"n":1.50,"h":"<"}`, ""), 200, "")
-	delivery := `{"type":"delivery","version":1,"publisher":"ask","id":"q1","topic":"q","occurred_at":"2026-12-24T09:10:00.5+09:00","subject":"s","payload":{"n":1.50,"h":"<"}}`
-	bot.read(delivery)
-	if got := pull(t, ask, nil); len(got) != 1 {
-		t.Fatal(got)
-	}
-	want(t, opAck, ask, `{"publisher":"ask","id":"q1"}`, 200, "")
-	if one[bool](t, db, `SELECT acked_at IS NOT NULL FROM tongmun.deliveries WHERE instance = 'bot'`) {
-		t.Fatal("https의 확인이 wss 구독자의 배달에 적혔습니다")
-	}
-
-	// 확인하지 않고 끊으면 다시 받는다.
-	bot.ws.CloseNow()
-	bot, _ = dial(token)
-	bot.send(register)
-	bot.read(`{"type":"registered","version":1,"instance":"bot"}`)
-	bot.read(delivery)
-	bot.send(`{"type":"ack","version":1,"publisher":"ask","id":"q1"}`)
-	bot.read(`{"type":"acked","version":1,"publisher":"ask","id":"q1"}`)
-	bot.silent()
-
-	answer := `{"type":"publish","version":1,"publisher":"bot","id":"r1","topic":"r","occurred_at":"2026-12-24T09:10:00Z","subject":"s","payload":{},"reply_to":{"publisher":"ask","id":"q1"}}`
-	bot.send(answer)
-	bot.read(`{"type":"accepted","version":1,"instance":"bot","publisher":"bot","id":"r1"}`)
-	bot.send(strings.Replace(answer, `"id":"q1"`, `"id":"q2"`, 1))
-	bot.read(`{"type":"error","version":1,"code":"답할 요청 없음"}`)
-	bot.send(strings.Replace(answer, `,"reply_to":{"publisher":"ask","id":"q1"}`, "", 1))
-	bot.read(`{"type":"error","version":1,"code":"발행 내용 충돌"}`)
-	if got := pull(t, ask, map[string]any{"wait": int64(5), "reply-to-id": "q1"}); len(got) != 1 || got[0].ID != "r1" {
-		t.Fatal(got)
-	}
-	do(t, db, `UPDATE tongmun.approvals SET revoked_at = now() WHERE instance = 'bot'`)
-	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
-	defer cancel()
-	if _, _, err := bot.ws.Read(ctx); err == nil || ctx.Err() != nil {
-		t.Fatal("끊은 승인의 연결이 남아 있습니다")
-	}
 }

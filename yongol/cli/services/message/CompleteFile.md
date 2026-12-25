@@ -1,0 +1,21 @@
+# 파일 올리기 끝맺음
+
+키 확인과 승인 판정, 기록은 `중개`가 `File` 정책으로 한다. 저장한 내용의 크기와 SHA-256을 다시 확인한다.
+
+본문은 `중개`가 만든 JSON 글자를 그대로 보낸다.
+
+## tangdown:주제
+
+- 이 문서는 `message` 의 `CompleteFile` 이다
+
+## tangdown:참조
+
+- `중개` 는 `consumer/pkg/broker` 에서 참조한다
+- `response` 는 `tangstd/response` 에서 참조한다
+
+## tangdown:업무
+
+- `CompleteFile` 를 한다면
+  1. {file: 맥락["request"]["file"]} 로 `중개`.`CompleteFile` 해서 {body: 맥락["body"]} 에 쓴다
+  2. {name: "Cache-Control", value: "no-store"} 로 `response`.`Header` 한다
+  3. {content: 맥락["body"], filename: "file.json", content-type: "application/json", disposition: "inline"} 로 `response`.`File` 한다

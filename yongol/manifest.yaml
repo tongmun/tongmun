@@ -44,6 +44,10 @@ backend:
     body_limit: 1MiB
     # 키 없이 부르는 작업이 많다. 가장 큰 청(주제 64개씩)도 이 안에 든다.
     overrides:
+      StartFile: {body_limit: 64KiB}
+      CompleteFile: {body_limit: 64KiB}
+      DownloadFile: {body_limit: 64KiB}
+      ReadFile: {body_limit: 64KiB}
       StartLogin: {body_limit: 64KiB}
       PollLogin: {body_limit: 64KiB}
       FinishLogin: {body_limit: 64KiB}

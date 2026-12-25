@@ -9,6 +9,7 @@ CREATE TABLE IF NOT EXISTS tongmun.approvals (
     revoked_at TIMESTAMPTZ, -- @nullable
     publish    TEXT[] NOT NULL,
     subscribe  TEXT[] NOT NULL,
+    file_limit BIGINT NOT NULL DEFAULT 41943040 CHECK (file_limit BETWEEN 0 AND 1073741824),
     owner      TEXT REFERENCES tongmun.users (id), -- @nullable
     CHECK ((token_hash IS NOT NULL) <> (cert_uri IS NOT NULL))
 );

@@ -5,10 +5,10 @@ info:
   version: "0.1.0"
   description: |
     한 번 묻고 끊는 참가자(프론티어, 사람, 한 번 돌고 끝나는 책상토문, 셸 스크립트)가 쓰는 문이다.
-    통문은 이 문으로 들어온 발행도 wss로 들어온 발행과 똑같이 확인하고, 기록하고, 구독자에게 넘긴다.
-    모든 본문은 UTF-8 JSON이다. 요청 본문은 1 MiB(1,048,576바이트)까지다.
+    메시지 송수신은 /ws의 WSS 연결을 사용한다. 기존 HTTPS 발행·배달·확인 경로는 인증 후 503으로 종료한다.
+    파일 내용을 제외한 본문은 UTF-8 JSON이다. 요청 본문은 1 MiB(1,048,576바이트)까지다.
 
-    메시지 작업은 모두 Authorization: Bearer tmk1_<난수 32바이트의 base64url, 채움 문자 없이 43자>를 요구한다.
+    메시지 작업은 모두 Authorization: Bearer tmk1_<난수 32바이트의 무패딩 base64url 43자 또는 소문자 16진수 64자>를 요구한다.
     키가 없거나, 끊겼거나, 만료됐거나, 키의 소유자가 막혔으면 401이다. 키는 본문을 읽기 전에 broker가 승인 목록과 대조한다.
 security:
   - bearerAuth: []
@@ -34,11 +34,8 @@ paths:
       operationId: PublishMessage
       tags: [message]
       security: [{keyAuth: []}]
-      summary: 메시지 하나를 발행한다.
-      description: |
-        발행자는 키의 이름이다. 통문은 메시지와 구독자별 전달 기록을 저장한 뒤 accepted로 답한다.
-        같은 id로 같은 내용(topic, occurred_at, subject, payload, reply_to)을 다시 보내면 accepted로 답하고 더 만들지 않는다.
-        같은 id로 다른 내용을 보내면 409다. 키에 허락되지 않은 주제는 403이다.
+      summary: 이전 HTTPS 경로. WSS /ws에서 publish 요청을 보낸다.
+      description: 기존 요청 형식을 확인하지만 원장을 사용하지 않는다. 유효한 요청은 503을 받는다.
       requestBody:
         required: true
         content:
@@ -46,7 +43,7 @@ paths:
             schema: {$ref: '#/components/schemas/Publication'}
       responses:
         "200":
-          description: 접수했다. 구독자가 받았다는 뜻은 아니다.
+          description: 이전 클라이언트의 응답 형식. 현재는 발급하지 않는다.
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Accepted'}
@@ -55,31 +52,28 @@ paths:
         "403": {$ref: '#/components/responses/Error'}
         "409": {$ref: '#/components/responses/Error'}
         "413": {$ref: '#/components/responses/Error'}
+        "503": {$ref: '#/components/responses/Error'}
   /v1/deliveries:
     get:
       operationId: ListDeliveries
       tags: [message]
       security: [{keyAuth: []}]
-      summary: 이 키 앞으로 쌓인, 아직 확인하지 않은 배달을 오래된 것부터 준다.
-      description: |
-        확인(ack)하기 전에는 다시 물으면 같은 배달이 다시 나온다.
-        쌓인 것이 없으면 wait 초까지 기다렸다가 빈 목록으로 답한다.
-        동시에 기다리는 조회가 너무 많으면 429다. 쌓인 것이 있거나 wait가 0이면 429로 막지 않는다.
-        reply_to_id를 주면 이 키가 발행한 그 메시지를 reply_to로 가리키는 배달만 준다.
+      summary: 이전 HTTPS 경로. WSS /ws에서 pull 요청을 보낸다.
+      description: 기존 요청 형식을 확인하지만 원장을 사용하지 않는다. 유효한 요청은 503을 받는다.
       parameters:
         - name: limit
           in: query
           schema: {type: integer, minimum: 1, maximum: 100, default: 1}
         - name: wait
           in: query
-          description: 쌓인 것이 없을 때 기다릴 초. 통문은 30초까지만 기다린다.
+          description: 이전 클라이언트의 대기 시간.
           schema: {type: integer, minimum: 0, maximum: 30, default: 0}
         - name: reply_to_id
           in: query
           schema: {type: string, minLength: 1, maxLength: 256}
       responses:
         "200":
-          description: 배달 목록. 없으면 빈 배열.
+          description: 이전 클라이언트의 응답 형식. 현재는 발급하지 않는다.
           content:
             application/json:
               schema:
@@ -92,15 +86,14 @@ paths:
         "400": {$ref: '#/components/responses/Error'}
         "401": {$ref: '#/components/responses/Error'}
         "429": {$ref: '#/components/responses/Error'}
+        "503": {$ref: '#/components/responses/Error'}
   /v1/deliveries/ack:
     post:
       operationId: AckDelivery
       tags: [message]
       security: [{keyAuth: []}]
-      summary: 받은 배달 하나의 수신을 확인한다.
-      description: |
-        publisher와 id는 받은 배달의 값이다. 처리했거나 나중에 처리할 수 있게 저장한 뒤에 부른다.
-        이미 확인한 배달을 다시 확인해도 acked로 답한다. 이 키가 받은 적 없는 배달은 404다.
+      summary: 이전 HTTPS 경로. WSS /ws에서 ack 요청을 보낸다.
+      description: 기존 요청 형식을 확인하지만 원장을 사용하지 않는다. 유효한 요청은 503을 받는다.
       requestBody:
         required: true
         content:
@@ -108,13 +101,163 @@ paths:
             schema: {$ref: '#/components/schemas/MessageRef'}
       responses:
         "200":
-          description: 수신 확인을 기록했다.
+          description: 이전 클라이언트의 응답 형식. 현재는 발급하지 않는다.
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Acked'}
         "400": {$ref: '#/components/responses/Error'}
         "401": {$ref: '#/components/responses/Error'}
         "404": {$ref: '#/components/responses/Error'}
+        "503": {$ref: '#/components/responses/Error'}
+  /v1/files:
+    post:
+      operationId: StartFile
+      tags: [message]
+      security: [{keyAuth: []}]
+      summary: 메시지 하나에 묶을 파일의 올리기를 청한다.
+      description: |
+        파일은 이 키가 message_id로 발행할 메시지에 묶이고 바뀌지 않는다. 올리는 곳은 통문의 설정이 정하고 답이 알려 준다.
+        offset부터 size까지 PUT /v1/files/content로 나눠 올린다. offset이 size와 같으면 바로 complete를 부른다.
+        같은 message_id, size, sha256으로 다시 청하면 같은 file을 준다. 올리기가 끝났으면 ready, 메시지가 접수됐으면 sent이고 둘 다 offset이 없다.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/FileRequest'}
+      responses:
+        "200":
+          description: 성공. 응답은 Cache-Control no-store다.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/FileStarted'}
+        "400": {$ref: '#/components/responses/Error'}
+        "401": {$ref: '#/components/responses/Error'}
+        "403": {$ref: '#/components/responses/Error'}
+        "409": {$ref: '#/components/responses/Error'}
+        "413": {$ref: '#/components/responses/Error'}
+        "429": {$ref: '#/components/responses/Error'}
+        "503": {$ref: '#/components/responses/Error'}
+  /v1/files/{id}:
+    get:
+      operationId: GetFile
+      tags: [message]
+      security: [{keyAuth: []}]
+      summary: 배달받은 메시지의 파일 참조로 수신 확인 전에 내용을 받는다.
+      parameters:
+        - {name: id, in: path, required: true, schema: {$ref: '#/components/schemas/FileReference'}}
+      responses:
+        "200":
+          description: 파일의 내용. 응답은 Cache-Control no-store다.
+          content:
+            application/octet-stream:
+              schema: {type: string, format: binary}
+        "400": {$ref: '#/components/responses/Error'}
+        "401": {$ref: '#/components/responses/Error'}
+        "404": {$ref: '#/components/responses/Error'}
+        "503": {$ref: '#/components/responses/Error'}
+  /v1/files/content:
+    put:
+      operationId: WriteFile
+      tags: [message]
+      security: [{keyAuth: []}]
+      summary: 통문이 로컬에 두는 파일의 다음 조각을 올린다.
+      description: |
+        올리기 청의 답에 offset이 있을 때만 쓴다. Content-Type은 application/octet-stream이고 Content-Length가 필수다. 본문은 파일의 offset부터 이어지는 1바이트 이상 1 MiB 이하의 내용 그대로다.
+        offset은 통문이 받은 데까지여야 하고 아니면 409다. 응답을 잃었으면 올리기를 다시 청해 offset을 새로 받는다.
+      parameters:
+        - {name: file, in: query, required: true, schema: {$ref: '#/components/schemas/FileReference'}}
+        - {name: offset, in: query, required: true, schema: {type: integer, format: int64, minimum: 0}}
+      # 용골이 본문 전체를 읽기 전에 중개에서 권한과 용량을 확인한다.
+      responses:
+        "200":
+          description: 받았다. 응답은 Cache-Control no-store다.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/FileWritten'}
+        "400": {$ref: '#/components/responses/Error'}
+        "401": {$ref: '#/components/responses/Error'}
+        "403": {$ref: '#/components/responses/Error'}
+        "404": {$ref: '#/components/responses/Error'}
+        "409": {$ref: '#/components/responses/Error'}
+        "413": {$ref: '#/components/responses/Error'}
+        "503": {$ref: '#/components/responses/Error'}
+    post:
+      operationId: ReadFile
+      tags: [message]
+      security: [{keyAuth: []}]
+      summary: 통문이 로컬에 둔 파일의 내용을 받는다.
+      description: |
+        본문과 거절은 내려받기 청과 같다.
+        수신을 확인(ack)하기 전에 받고, 크기와 SHA-256을 내려받기 청의 답과 비교한다.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/FileWanted'}
+      responses:
+        "200":
+          description: 파일의 내용. 응답은 Cache-Control no-store다.
+          content:
+            application/octet-stream:
+              schema: {type: string, format: binary}
+        "400": {$ref: '#/components/responses/Error'}
+        "401": {$ref: '#/components/responses/Error'}
+        "404": {$ref: '#/components/responses/Error'}
+        "413": {$ref: '#/components/responses/Error'}
+        "503": {$ref: '#/components/responses/Error'}
+  /v1/files/complete:
+    post:
+      operationId: CompleteFile
+      tags: [message]
+      security: [{keyAuth: []}]
+      summary: 올린 파일의 크기와 SHA-256을 확인하고 올리기를 끝맺는다.
+      description: |
+        메시지를 발행하기 전에 부른다. 끝맺지 않은 파일이 묶인 메시지는 접수하지 않는다(409).
+        이미 끝맺은 파일이면 ready로 답한다.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/FileRef'}
+      responses:
+        "200":
+          description: 성공. 응답은 Cache-Control no-store다.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/FileCompleted'}
+        "400": {$ref: '#/components/responses/Error'}
+        "401": {$ref: '#/components/responses/Error'}
+        "404": {$ref: '#/components/responses/Error'}
+        "409": {$ref: '#/components/responses/Error'}
+        "413": {$ref: '#/components/responses/Error'}
+        "503": {$ref: '#/components/responses/Error'}
+  /v1/files/download:
+    post:
+      operationId: DownloadFile
+      tags: [message]
+      security: [{keyAuth: []}]
+      summary: 배달받은 메시지에 묶인 파일의 크기와 SHA-256을 받는다.
+      description: |
+        publisher와 id는 받은 배달의 값이다. 수신을 확인(ack)하기 전에 받는다. 모두 확인하면 파일을 지운다.
+        같은 본문으로 POST /v1/files/content를 부른다.
+        받은 내용의 크기와 SHA-256을 size, sha256과 비교한다.
+        없는 파일, 남의 파일, 받을 권한을 잃은 파일을 구분하지 않고 404로 답한다.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/FileWanted'}
+      responses:
+        "200":
+          description: 성공. 응답은 Cache-Control no-store다.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/FileSource'}
+        "400": {$ref: '#/components/responses/Error'}
+        "401": {$ref: '#/components/responses/Error'}
+        "404": {$ref: '#/components/responses/Error'}
+        "413": {$ref: '#/components/responses/Error'}
+        "503": {$ref: '#/components/responses/Error'}
   /v1/login/requests:
     post:
       operationId: StartLogin
@@ -406,6 +549,8 @@ components:
           description: 주제에 따른 업무 자료.
           type: object
           additionalProperties: true
+        kind: {type: string, enum: [report, command]}
+        recipient: {$ref: '#/components/schemas/Name'}
         reply_to:
           description: 이 메시지가 어느 요청에 대한 답인지 가리킨다. 답이 아니면 넣지 않는다. 그 요청을 배달받았고 지금도 그 주제를 받을 권한이 있는 이름만 답할 수 있고(아니면 403), 답은 요청한 이름만 받는다.
           $ref: '#/components/schemas/MessageRef'
@@ -421,6 +566,8 @@ components:
         payload:
           type: object
           additionalProperties: true
+        kind: {type: string, enum: [report, command]}
+        recipient: {$ref: '#/components/schemas/Name'}
         reply_to: {$ref: '#/components/schemas/MessageRef'}
     Accepted:
       type: object
@@ -461,6 +608,69 @@ components:
         error:
           description: 사람이 읽는 설명. 키나 비밀 값을 담지 않는다.
           type: string
+    FileReference:
+      description: 파일의 불투명 참조. tmf1_와 난수 32바이트의 base64url. 아는 것만으로는 권한이 없다.
+      type: string
+      minLength: 48
+      maxLength: 48
+    Sha256:
+      description: 파일 내용의 SHA-256. 소문자 16진수.
+      type: string
+      minLength: 64
+      maxLength: 64
+    FileRequest:
+      type: object
+      required: [message_id, size, sha256]
+      properties:
+        message_id:
+          description: 이 파일을 실을 메시지의 id.
+          $ref: '#/components/schemas/Name'
+        size:
+          description: 바이트 수. 일반 키 40 MiB, 별도 승인을 받은 키는 최대 1 GiB. 넘으면 413이다.
+          type: integer
+          format: int64
+          minimum: 1
+        sha256: {$ref: '#/components/schemas/Sha256'}
+    FileStarted:
+      type: object
+      required: [file, status]
+      properties:
+        file: {$ref: '#/components/schemas/FileReference'}
+        status: {type: string, enum: [uploading, ready, sent]}
+        offset:
+          description: 통문이 지금까지 받은 바이트 수. 로컬에 두고 uploading일 때만 있다.
+          type: integer
+          format: int64
+    FileWritten:
+      type: object
+      required: [file, offset]
+      properties:
+        file: {$ref: '#/components/schemas/FileReference'}
+        offset: {type: integer, format: int64}
+    FileRef:
+      type: object
+      required: [file]
+      properties:
+        file: {$ref: '#/components/schemas/FileReference'}
+    FileCompleted:
+      type: object
+      required: [file, status]
+      properties:
+        file: {$ref: '#/components/schemas/FileReference'}
+        status: {type: string, const: ready}
+    FileWanted:
+      type: object
+      required: [publisher, id, file]
+      properties:
+        publisher: {$ref: '#/components/schemas/Name'}
+        id: {$ref: '#/components/schemas/Name'}
+        file: {$ref: '#/components/schemas/FileReference'}
+    FileSource:
+      type: object
+      required: [size, sha256]
+      properties:
+        size: {type: integer, format: int64}
+        sha256: {$ref: '#/components/schemas/Sha256'}
     LoginRequest:
       type: object
       required: [name, publish, subscribe, key_hash]

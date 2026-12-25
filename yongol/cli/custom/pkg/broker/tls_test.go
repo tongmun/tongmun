@@ -18,11 +18,9 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
-	"github.com/coder/websocket"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -116,6 +114,7 @@ func secure(t *testing.T) secured {
 		env: []string{
 			"TONGMUN_TLS_CERT=" + write("server.pem", "CERTIFICATE", server.Certificate[0]), "TONGMUN_TLS_KEY=" + write("server.key", "PRIVATE KEY", key),
 			"TONGMUN_CLIENT_CA=" + write("ca.pem", "CERTIFICATE", ca.cert.Raw), fmt.Sprintf("BACKEND_HTTP_PORT=%d", p),
+			"TONGMUN_FILES_DIR=" + filepath.Join(dir, "files"),
 		},
 	}
 }
@@ -143,6 +142,7 @@ func TestCertificateOpensConnection(t *testing.T) {
 	certified(t, db, "office", officeURI, []string{"p"}, []string{"p"})
 	key := grant(t, db, "desk", []string{"p"}, []string{"p"})
 	s := secure(t)
+	s.behind(t)
 	server := s.start(t, db)
 	good, stranger := s.ca.issue(identities(officeURI)), newAuthority(t)
 	usage := func(u ...x509.ExtKeyUsage) tls.Certificate {
@@ -208,54 +208,37 @@ func (s secured) call(t *testing.T, method, path, key, body string) (int, string
 	return res.StatusCode, strings.TrimSpace(string(data))
 }
 
-// 한 프로세스의 두 문이 메시지를 주고받고, 종료 신호에 둘 다 하던 일을 마치고 닫힌다.
-func TestDoorsRunTogether(t *testing.T) {
+func TestNoMessageFallback(t *testing.T) {
 	db := store(t)
-	certified(t, db, "office", officeURI, []string{"answer"}, []string{"ask"})
 	key := grant(t, db, "desk", []string{"ask"}, []string{"answer"})
 	s := secure(t)
 	server := s.start(t, db)
+	if st, _ := s.call(t, "GET", "/v1/whoami", key, ""); st != 200 {
+		t.Fatal(st)
+	}
+	for _, req := range []struct{ method, path, body string }{
+		{"POST", "/v1/messages", message("q", "ask", `{}`, "")},
+		{"GET", "/v1/deliveries", ""},
+		{"POST", "/v1/deliveries/ack", `{"publisher":"office","id":"a"}`},
+	} {
+		if st, body := s.call(t, req.method, req.path, key, req.body); st != 503 {
+			t.Fatal(st, body)
+		}
+	}
+	certified(t, db, "office", officeURI, []string{}, []string{})
 	server.tls = s.with(s.ca.issue(identities(officeURI)))
-	office, status, err := server.open("/ws", nil)
-	if err != nil {
-		t.Fatal(status, err)
+	if _, st, _ := server.open("/ws", nil); st != 503 {
+		t.Fatal(st)
 	}
-	office.register("office", `"answer"`, `"ask"`)
-	if status, body := s.call(t, "POST", "/v1/messages", key, message("q", "ask", `{"n":1.50,"b":1,"a":2}`, "")); status != 200 {
-		t.Fatal(status, body)
-	}
-	office.read(`{"type":"delivery","version":1,"publisher":"desk","id":"q","topic":"ask","occurred_at":"2026-12-24T09:10:00.5+09:00","subject":"s","payload":{"n":1.50,"b":1,"a":2}}`)
-	office.ack("desk", "q")
-	answer := fmt.Sprintf(publication, "office", "a", "answer", `{"z":1,"a":18446744073709551616}`)
-	office.send(strings.TrimSuffix(answer, "}") + replyTo("desk", "q") + "}")
-	office.read(`{"type":"accepted","version":1,"instance":"office","publisher":"office","id":"a"}`)
-	if status, body := s.call(t, "GET", "/v1/deliveries?reply_to_id=q&wait=5", key, ""); status != 200 || !strings.Contains(body, `"payload":{"z":1,"a":18446744073709551616}`) {
-		t.Fatal(status, body)
-	}
-	if status, body := s.call(t, "POST", "/v1/deliveries/ack", key, `{"publisher":"office","id":"a"}`); status != 200 {
-		t.Fatal(status, body)
-	}
-
-	waited := make(chan string, 1)
-	go func() {
-		status, body := s.call(t, "GET", "/v1/deliveries?wait=20", key, "")
-		waited <- fmt.Sprint(status, " ", body)
-	}()
-	time.Sleep(300 * time.Millisecond)
-	server.cmd.Process.Signal(syscall.SIGTERM)
-	office.closed(5*time.Second, websocket.StatusGoingAway)
-	if got := <-waited; got != `200 {"deliveries":[]}` {
-		t.Error("종료할 때 기다리던 조회:", got)
-	}
-	if err := server.wait(); err != nil {
-		t.Error("종료 신호로 끝난 상태:", err)
+	if one[int](t, db, "SELECT count(*) FROM tongmun.messages") != 0 {
+		t.Fatal("통문이 메시지를 접수했습니다")
 	}
 }
 
-// 승인과 인증서는 열린 연결에서도 다시 본다. 인증서는 시한이 지나면 닫는다.
 func TestCertificateIsRechecked(t *testing.T) {
 	db := store(t)
 	s := secure(t)
+	s.behind(t)
 	server := s.start(t, db)
 	open := func(name string, lifetime time.Duration) peer {
 		certified(t, db, name, officeURI+"/"+name, []string{}, []string{})
@@ -267,7 +250,7 @@ func TestCertificateIsRechecked(t *testing.T) {
 		if err != nil {
 			t.Fatal(status, err)
 		}
-		c.register(name, ``, ``)
+
 		return c
 	}
 	short, revoked := open("short", 3*time.Second), open("revoked", time.Hour)
@@ -298,6 +281,8 @@ func TestServerNeedsBothDoors(t *testing.T) {
 		{"https 포트를 못 씀", s.url, []string{fmt.Sprintf("BACKEND_HTTP_PORT=%d", used)}},
 		{"클라이언트 CA 없음", s.url, []string{"TONGMUN_CLIENT_CA="}},
 		{"빈 클라이언트 CA", s.url, []string{"TONGMUN_CLIENT_CA=" + empty}},
+		{"파일 폴더를 못 씀", s.url, []string{"TONGMUN_FILES_DIR=" + empty}},
+		{"S3인데 버킷 없음", s.url, []string{"TONGMUN_FILES_STORE=s3"}},
 		{"인증서 없음", s.url, []string{"TONGMUN_TLS_CERT="}},
 		{"로그인 설정이 일부뿐", s.url, []string{"TONGMUN_OIDC_CLIENT_ID=x"}},
 		{"루프백 아닌 평문", "ws://0.0.0.0:1/ws", nil},

@@ -34,6 +34,7 @@ import (
 const (
 	protocolVersion = 1
 	maxMessageBytes = 1 << 20
+	kindReport      = "report"
 
 	// disconnectLimit은 호출자의 context에 기한이 없어도 disconnect가 끝나게 한다.
 	disconnectLimit = 5 * time.Second
@@ -42,7 +43,7 @@ const (
 var (
 	errClosed   = errors.New("통문 서버 연결이 닫혀 있음")
 	errProtocol = errors.New("통문 서버가 메시지 계약을 어김")
-	errTooBig   = errors.New("메시지가 1 MiB를 넘음")
+	errTooBig   = errors.New("메시지 크기 상한을 넘음")
 
 	errNoClientAuth = errors.New("통문 서버가 클라이언트 인증서를 요구하지 않아 접속을 중단함")
 
@@ -53,7 +54,7 @@ var (
 	knownCodes = map[string]bool{
 		"요청 형식 오류": true, "인증 안 됨": true, "버전 다름": true, "모르는 종류": true, "본인 아님": true,
 		"발행 주제 권한 없음": true, "구독 주제 권한 없음": true, "등록 전 요청": true, "등록 안 된 발행 주제": true,
-		"허용 안 된 발행 주제": true, "발행 내용 충돌": true, "확인할 배달 없음": true, "답할 요청 없음": true,
+		"허용 안 된 발행 주제": true, "발행 내용 충돌": true, "확인할 배달 없음": true, "답할 요청 없음": true, "전달 불가": true, "파일 준비 안 됨": true,
 	}
 
 	// RFC 6750의 b64token. 헤더에 넣을 수 없는 글자를 접속 전에 거른다.
@@ -92,6 +93,19 @@ type Message struct {
 	Subject    string
 	OccurredAt time.Time
 	Payload    json.RawMessage
+	// ReplyTo는 이 메시지가 답하는 요청이다. 답이 아니면 nil이다.
+	ReplyTo *MessageRef
+	// Kind는 "report"나 "command"다. 비워 발행하면 필드를 보내지 않으며 report로 다룬다.
+	// 배달에 없으면 Receive가 "report"로 채운다.
+	Kind string
+	// Recipient는 받을 인스턴스다. 생략(nil)과 잘못 지정한 빈 이름을 구분한다.
+	Recipient *string
+}
+
+// MessageRef는 답이 가리키는 요청이다. 통문 서버는 답을 그 요청의 발행자에게만 보낸다.
+type MessageRef struct {
+	Publisher string `json:"publisher"`
+	ID        string `json:"id"`
 }
 
 type registerFrame struct {
@@ -117,13 +131,9 @@ type publishFrame struct {
 	OccurredAt time.Time       `json:"occurred_at"`
 	Subject    string          `json:"subject"`
 	Payload    json.RawMessage `json:"payload"`
-	ReplyTo    *messageRef     `json:"reply_to,omitempty"`
-}
-
-// messageRef는 답이 가리키는 요청이다. 통문 서버는 답을 그 요청의 발행자에게만 보낸다.
-type messageRef struct {
-	Publisher string `json:"publisher"`
-	ID        string `json:"id"`
+	ReplyTo    *MessageRef     `json:"reply_to,omitempty"`
+	Kind       string          `json:"kind,omitempty"`
+	Recipient  *string         `json:"recipient,omitempty"`
 }
 
 type ackFrame struct {
@@ -145,6 +155,9 @@ type inboundFrame struct {
 	Subject    *string         `json:"subject"`
 	Payload    json.RawMessage `json:"payload"`
 	Code       *string         `json:"code"`
+	ReplyTo    json.RawMessage `json:"reply_to"`
+	Kind       json.RawMessage `json:"kind"`
+	Recipient  json.RawMessage `json:"recipient"`
 }
 
 type messageKey struct{ publisher, id string }
@@ -230,12 +243,23 @@ func Connect(ctx context.Context, cfg Config) (*Client, error) {
 
 // Publish는 accepted를 받을 때까지 기다린다. Publisher를 비우면 자기 인스턴스를 쓴다.
 // 전송을 시작한 뒤 ctx가 끝나면 접수 여부를 알 수 없으므로 연결을 닫는다.
+// ReplyTo, Kind, Recipient를 서버가 거절해도 그 필드를 빼고 다시 보내지 않는다.
 func (c *Client) Publish(ctx context.Context, m Message) error {
-	return c.publish(ctx, m, nil)
-}
-
-// publish는 replyTo가 있으면 그 요청의 발행자만 받는 답으로 발행한다.
-func (c *Client) publish(ctx context.Context, m Message, replyTo *messageRef) error {
+	if m.ReplyTo != nil && !validReference(*m.ReplyTo) {
+		return errors.New("답할 요청의 publisher 또는 id가 올바르지 않음")
+	}
+	if m.Kind != "" && !validKind(m.Kind) {
+		return errors.New("kind는 report나 command여야 함")
+	}
+	if m.Recipient != nil && !validName(*m.Recipient) {
+		return errors.New("recipient가 올바르지 않음")
+	}
+	if m.ReplyTo != nil && m.Kind == "command" {
+		return errors.New("명령에는 reply_to를 붙일 수 없음")
+	}
+	if m.ReplyTo != nil && m.Recipient != nil && *m.Recipient != m.ReplyTo.Publisher {
+		return errors.New("답의 recipient는 요청의 publisher와 같아야 함")
+	}
 	if m.Publisher == "" {
 		m.Publisher = c.instance
 	}
@@ -253,13 +277,14 @@ func (c *Client) publish(ctx context.Context, m Message, replyTo *messageRef) er
 	}
 	data, err := encodeFrame(publishFrame{
 		Type: "publish", Version: protocolVersion, ID: m.ID, Publisher: m.Publisher, Topic: m.Topic,
-		OccurredAt: m.OccurredAt, Subject: m.Subject, Payload: m.Payload, ReplyTo: replyTo,
+		OccurredAt: m.OccurredAt, Subject: m.Subject, Payload: m.Payload,
+		ReplyTo: m.ReplyTo, Kind: m.Kind, Recipient: m.Recipient,
 	})
 	if err != nil {
 		return err
 	}
-	// 서버는 구독자에게 보낼 delivery의 크기로 잰다. type의 글자 수만 다르다.
-	if len(data)+len("delivery")-len("publish") > maxMessageBytes {
+	// 서버는 구독자에게 보낼 delivery의 크기로 잰다. 목록 응답 외곽에 64바이트를 남긴다.
+	if len(data)+len("delivery")-len("publish") > maxMessageBytes-64 {
 		return errTooBig
 	}
 	return c.request(ctx, data, pendingRequest{
@@ -430,6 +455,83 @@ func (c *Client) handle(data []byte) error {
 	return c.settle(f)
 }
 
+// 용골 asyncapi.yaml의 messageRef와 같은 식별자 두 개만 허용한다.
+func validReference(r MessageRef) bool {
+	return validName(r.Publisher) && validName(r.ID)
+}
+
+// validName은 용골 asyncapi.yaml의 name과 같은 꼴만 허용한다.
+func validName(s string) bool {
+	return s != "" && len(s) <= 256 && utf8.ValidString(s) && strings.TrimSpace(s) == s && !strings.ContainsAny(s, "\x00\n\r")
+}
+
+func validKind(s string) bool { return s == kindReport || s == "command" }
+
+// readKind는 kind가 없는 배달을 report로 읽는다.
+func readKind(raw json.RawMessage) (string, error) {
+	if raw == nil {
+		return kindReport, nil
+	}
+	var s *string
+	if json.Unmarshal(raw, &s) != nil || s == nil || !validKind(*s) {
+		return "", fmt.Errorf("%w: 잘못된 kind", errProtocol)
+	}
+	return *s, nil
+}
+
+// 수신자를 지정한 배달은 현재 인스턴스만 받는다.
+func readRecipient(raw json.RawMessage, instance string) (*string, error) {
+	if raw == nil {
+		return nil, nil
+	}
+	var name string
+	if json.Unmarshal(raw, &name) != nil || !validName(name) || name != instance {
+		return nil, fmt.Errorf("%w: 잘못된 recipient", errProtocol)
+	}
+	return &name, nil
+}
+
+// reply_to가 없는 일반 배달과 잘못된 회신을 구분한다.
+func readReference(raw json.RawMessage, instance string) (*MessageRef, error) {
+	if raw == nil {
+		return nil, nil
+	}
+	invalid := fmt.Errorf("%w: 잘못된 reply_to", errProtocol)
+	d := json.NewDecoder(bytes.NewReader(raw))
+	if v, err := d.Token(); err != nil || v != json.Delim('{') {
+		return nil, invalid
+	}
+	var r MessageRef
+	for d.More() {
+		k, err := d.Token()
+		if err != nil {
+			return nil, invalid
+		}
+		var s string
+		if d.Decode(&s) != nil || s == "" {
+			return nil, invalid
+		}
+		switch k {
+		case "publisher":
+			if r.Publisher != "" {
+				return nil, invalid
+			}
+			r.Publisher = s
+		case "id":
+			if r.ID != "" {
+				return nil, invalid
+			}
+			r.ID = s
+		default:
+			return nil, invalid
+		}
+	}
+	if !validReference(r) || r.Publisher != instance {
+		return nil, invalid
+	}
+	return &r, nil
+}
+
 // hold는 배달을 receive가 가져갈 때까지 둔다. c.mu를 잡고 부른다.
 func (c *Client) hold(f inboundFrame) error {
 	if !c.registered {
@@ -444,6 +546,21 @@ func (c *Client) hold(f inboundFrame) error {
 	if f.Payload[0] != '{' {
 		return fmt.Errorf("%w: 배달의 payload가 JSON 객체가 아님", errProtocol)
 	}
+	replyTo, err := readReference(f.ReplyTo, c.instance)
+	if err != nil {
+		return err
+	}
+	kind, err := readKind(f.Kind)
+	if err != nil {
+		return err
+	}
+	if replyTo != nil && kind == "command" {
+		return errProtocol
+	}
+	recipient, err := readRecipient(f.Recipient, c.instance)
+	if err != nil {
+		return err
+	}
 	at, err := time.Parse(time.RFC3339, *f.OccurredAt)
 	if err != nil {
 		return fmt.Errorf("%w: 배달의 occurred_at이 올바르지 않음", errProtocol)
@@ -452,6 +569,7 @@ func (c *Client) hold(f inboundFrame) error {
 	// held가 비어 있었으므로 앞선 배달은 receive가 이미 가져갔다. 막히지 않는다.
 	c.deliveries <- Message{
 		Publisher: *f.Publisher, ID: *f.ID, Topic: *f.Topic, Subject: *f.Subject, OccurredAt: at, Payload: f.Payload,
+		ReplyTo: replyTo, Kind: kind, Recipient: recipient,
 	}
 	return nil
 }

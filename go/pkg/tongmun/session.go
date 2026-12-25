@@ -307,7 +307,7 @@ func (s *Session) answerStatus(ctx, receiveCtx context.Context, c *Client, insta
 			if err != nil {
 				s.alert(errReportEncode)
 			} else {
-				err := s.publish(ctx, c, instance+".status", payload, &messageRef{Publisher: m.Publisher, ID: m.ID})
+				err := s.publish(ctx, c, instance+".status", payload, &MessageRef{Publisher: m.Publisher, ID: m.ID})
 				if err != nil {
 					err = fmt.Errorf("요청자에게 상태를 답하지 못함: %w", err)
 				}
@@ -348,15 +348,15 @@ func (s *Session) encode(requestID string) ([]byte, error) {
 	})
 }
 
-func (s *Session) publish(ctx context.Context, c *Client, topic string, payload []byte, replyTo *messageRef) error {
+func (s *Session) publish(ctx context.Context, c *Client, topic string, payload []byte, replyTo *MessageRef) error {
 	var id [16]byte
 	if _, err := rand.Read(id[:]); err != nil {
 		return errors.New("메시지 식별자를 만들지 못함")
 	}
-	return c.publish(ctx, Message{
+	return c.Publish(ctx, Message{
 		ID: hex.EncodeToString(id[:]), Topic: topic, Subject: s.operation,
-		OccurredAt: time.Now().UTC(), Payload: payload,
-	}, replyTo)
+		OccurredAt: time.Now().UTC(), Payload: payload, ReplyTo: replyTo,
+	})
 }
 
 // sessionConfig는 주소의 방식에 맞는 인증 파일만 읽는다.

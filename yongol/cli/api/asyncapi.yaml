@@ -5,7 +5,7 @@ info:
   description: |
     통문의 WebSocket 메시지 계약 v1. 말로 된 약속은 저장소 README에 있다.
     소켓은 용골이 생성한 서버가 연다. 누구의 인증서인지와 승인은 custom/pkg/broker가 업그레이드 전에 승인 목록과 대조하고, 열린 연결도 되풀이해 확인한다.
-    루프백 평문(ws)은 시험용이다. 이때는 인증서 대신 인스턴스별 Bearer 토큰을 본다.
+    8443은 기기 mTLS 전용이며 평문 연결은 거절한다. OnRelay는 메시지 바이트를 그대로 MsgMan으로 중계한다. 8444의 키 인증 연결은 OnHTTP가 담당한다.
 defaultContentType: application/json
 servers:
   main:
@@ -131,6 +131,8 @@ components:
           occurred_at: {$ref: '#/components/schemas/occurredAt'}
           subject: {$ref: '#/components/schemas/name'}
           payload: {type: object}
+          kind: {type: string, enum: [report, command]}
+          recipient: {$ref: '#/components/schemas/name'}
           reply_to: {$ref: '#/components/schemas/messageRef'}
     accepted:
       payload:
@@ -155,6 +157,8 @@ components:
           occurred_at: {type: string, description: 발행이 적은 글자 그대로다. 예전에 접수한 느슨한 시각도 배달이 막히지 않게 꼴을 다시 보지 않는다}
           subject: {$ref: '#/components/schemas/name'}
           payload: {type: object}
+          kind: {type: string, enum: [report, command]}
+          recipient: {$ref: '#/components/schemas/name'}
           reply_to: {$ref: '#/components/schemas/messageRef'}
     ack:
       payload:

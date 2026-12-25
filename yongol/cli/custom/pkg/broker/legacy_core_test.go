@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -13,11 +14,12 @@ import (
 	"tongmun/internal/tangdown/cli/services/policy"
 )
 
-// 이 파일의 함수는 메시지가 어느 문으로 들어왔는지 모른다. wss(server.go)와 https(https.go)가 함께 쓴다.
+// 이전 버전이 생성한 기록과 파일을 재현하는 합성 시험 전용. 서버에 포함하지 않는다.
 
 // handle은 요청 한 건을 판정하고 기록한다. 거절은 type이 error인 frame이고, error는 처리하지 못했다는 뜻이다.
 func handle(ctx context.Context, db *pgxpool.Pool, instance string, acred credential, registered bool, req frame) (frame, error) {
 	var res frame
+
 	err := transact(ctx, db, func(tx pgx.Tx) error {
 		acl, err := authenticate(ctx, tx, instance, acred)
 		if err != nil {
@@ -52,6 +54,7 @@ func handle(ctx context.Context, db *pgxpool.Pool, instance string, acred creden
 				return err
 			case holds(c, policy.CheckingBalhaengYocheong):
 				res, err = publish(ctx, tx, c, acl, instance, req)
+
 				return err
 			case holds(c, policy.CheckingHwakinYocheong):
 				res, err = acknowledge(ctx, tx, c, instance, req)
@@ -129,14 +132,15 @@ func take(ctx context.Context, db *pgxpool.Pool, instance string, acred credenti
 
 func candidates(ctx context.Context, tx pgx.Tx, c tangine.Context, acl approval, instance string, want selection) ([]frame, error) {
 	rows, err := tx.Query(ctx, `
-		SELECT m.publisher, m.id, m.topic, m.occurred_at, m.subject, m.payload, m.reply_publisher, m.reply_id,
+		SELECT m.publisher, m.id, m.topic, m.occurred_at, m.subject, m.payload, m.reply_publisher, m.reply_id, m.kind, m.recipient,
 		       m.topic = ANY (r.subscribe), d.acked_at IS NULL AND NOT `+late("$6")+`
 		FROM tongmun.deliveries d
 		JOIN tongmun.messages m USING (publisher, id)
 		JOIN tongmun.registrations r ON r.instance = d.instance
 		WHERE d.instance = $1 AND d.acked_at IS NULL AND (d.pending OR NOT $3)
 		  AND m.topic = ANY (r.subscribe) AND m.topic = ANY ($2::text[])
-		  AND (m.reply_publisher IS NULL OR m.reply_publisher = $1)
+		  AND (m.recipient = '' OR m.recipient = $1)
+          AND (m.reply_publisher IS NULL OR m.reply_publisher = $1)
 		  AND ($4 = '' OR m.reply_publisher = $1 AND m.reply_id = $4)
 		  AND NOT `+late("$6")+`
 		ORDER BY m.seq
@@ -153,7 +157,7 @@ func candidates(ctx context.Context, tx pgx.Tx, c tangine.Context, acl approval,
 		var replyPublisher, replyID *string
 		var subscribed, unacked bool
 		if err := rows.Scan(&f.Publisher, &f.ID, &f.Topic, &f.OccurredAt, &f.Subject, &payload,
-			&replyPublisher, &replyID, &subscribed, &unacked); err != nil {
+			&replyPublisher, &replyID, &f.Kind, &f.Recipient, &subscribed, &unacked); err != nil {
 			return nil, err
 		}
 		f.Payload, f.ReplyTo = json.RawMessage(payload), reference(replyPublisher, replyID)
@@ -176,15 +180,6 @@ func candidates(ctx context.Context, tx pgx.Tx, c tangine.Context, acl approval,
 	}
 	rows.Close()
 	return found, rows.Err()
-}
-
-// whoami는 이름에 지금 허락된 주제를 답한다.
-func whoami(ctx context.Context, db *pgxpool.Pool, instance string, acred credential) (acl approval, err error) {
-	err = transact(ctx, db, func(tx pgx.Tx) error {
-		acl, err = authenticate(ctx, tx, instance, acred)
-		return err
-	})
-	return acl, err
 }
 
 func register(ctx context.Context, tx pgx.Tx, c tangine.Context, acl approval, instance string, registered bool, req frame) (frame, error) {
@@ -244,16 +239,16 @@ func publish(ctx context.Context, tx pgx.Tx, c tangine.Context, acl approval, in
 	var cleared bool
 	stored, same := true, false
 	err := tx.QueryRow(ctx, `
-		SELECT topic, occurred_at, subject, CASE WHEN fingerprint IS NULL THEN payload ELSE '' END, reply_publisher, reply_id,
+		SELECT topic, occurred_at, subject, CASE WHEN fingerprint IS NULL THEN payload ELSE '' END, reply_publisher, reply_id, kind, recipient,
 		       fingerprint, cleared_at IS NOT NULL
 		FROM tongmun.messages
 		WHERE publisher = $1 AND id = $2`, req.Publisher, req.ID).
-		Scan(&old.Topic, &old.OccurredAt, &old.Subject, &payload, &replyPublisher, &replyID, &print, &cleared)
+		Scan(&old.Topic, &old.OccurredAt, &old.Subject, &payload, &replyPublisher, &replyID, &old.Kind, &old.Recipient, &print, &cleared)
 	if errors.Is(err, pgx.ErrNoRows) {
 		stored = false
 	} else if err != nil {
 		return frame{}, err
-	} else if old.Topic == req.Topic && old.OccurredAt == req.OccurredAt &&
+	} else if old.Kind == req.Kind && old.Recipient == req.Recipient && old.Topic == req.Topic && old.OccurredAt == req.OccurredAt &&
 		sameReference(reference(replyPublisher, replyID), req.ReplyTo) {
 		if same, err = sameContent(print, cleared, old.Subject, payload, req); err != nil {
 			return frame{}, err
@@ -274,7 +269,12 @@ func publish(ctx context.Context, tx pgx.Tx, c tangine.Context, acl approval, in
 			return frame{}, err
 		}
 	}
+	ready, err := filesReady(ctx, tx, req, acl.fileLimit)
+	if err != nil {
+		return frame{}, err
+	}
 	c.Set("publication", facts{
+		"files-ready":      ready,
 		"topic-registered": topicRegistered,
 		"topic-allowed":    slices.Contains(acl.publish, req.Topic),
 		"stored":           stored,
@@ -296,12 +296,13 @@ func publish(ctx context.Context, tx pgx.Tx, c tangine.Context, acl approval, in
 			reason{"등록 안 된 발행 주제", policy.CheckingDeungrokAnDoenBalhaengJuje},
 			reason{"허용 안 된 발행 주제", policy.CheckingHeoyongAnDoenBalhaengJuje},
 			reason{"답할 요청 없음", policy.CheckingDaphalYocheongEopeum},
-			reason{"발행 내용 충돌", policy.CheckingBalhaengNaeyongChungdol})
+			reason{"발행 내용 충돌", policy.CheckingBalhaengNaeyongChungdol},
+			reason{"파일 준비 안 됨", policy.CheckingPailJunbiAnDoem})
 	}
 	if req.ReplyTo != nil {
 		replyPublisher, replyID = &req.ReplyTo.Publisher, &req.ReplyTo.ID
 	}
-	targets, err := recipients(ctx, tx, req.Topic, req.ReplyTo)
+	targets, err := recipients(ctx, tx, req.Topic, req.ReplyTo, req.Recipient)
 	if err != nil {
 		return frame{}, err
 	}
@@ -316,9 +317,9 @@ func publish(ctx context.Context, tx pgx.Tx, c tangine.Context, acl approval, in
 		subject, body = "", ""
 	}
 	if _, err := tx.Exec(ctx, `
-		INSERT INTO tongmun.messages (publisher, id, topic, occurred_at, subject, payload, reply_publisher, reply_id, fingerprint, cleared_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, CASE WHEN $10 THEN now() END)`,
-		req.Publisher, req.ID, req.Topic, req.OccurredAt, subject, body, replyPublisher, replyID, content, erased); err != nil {
+		INSERT INTO tongmun.messages (publisher, id, topic, occurred_at, subject, payload, reply_publisher, reply_id, fingerprint, cleared_at, kind, recipient)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, CASE WHEN $10 THEN now() END, $11, $12)`,
+		req.Publisher, req.ID, req.Topic, req.OccurredAt, subject, body, replyPublisher, replyID, content, erased, req.Kind, req.Recipient); err != nil {
 		return frame{}, err
 	}
 	if len(targets) > 0 {
@@ -333,8 +334,8 @@ func publish(ctx context.Context, tx pgx.Tx, c tangine.Context, acl approval, in
 }
 
 // recipients는 새 발행의 전달 기록을 만들 인스턴스다. 답이면 요청한 인스턴스 하나만 따진다.
-func recipients(ctx context.Context, tx pgx.Tx, topic string, replyTo *ref) ([]string, error) {
-	requester := ""
+func recipients(ctx context.Context, tx pgx.Tx, topic string, replyTo *ref, recipient string) ([]string, error) {
+	requester := recipient
 	if replyTo != nil {
 		requester = replyTo.Publisher
 	}
@@ -413,4 +414,34 @@ func reference(publisher, id *string) *ref {
 
 func sameReference(a, b *ref) bool {
 	return a == b || a != nil && b != nil && *a == *b
+}
+
+// 파일을 올린 사람, 메시지 식별자, 본문 참조가 모두 일치해야 한다.
+func filesReady(ctx context.Context, tx pgx.Tx, req frame, limit int64) (bool, error) {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(req.Payload, &fields) != nil {
+		return false, nil
+	}
+	var ref string
+	for _, k := range []string{"file", "file_id"} {
+		raw, ok := fields[k]
+		if !ok {
+			continue
+		}
+		var value string
+		if json.Unmarshal(raw, &value) != nil || !strings.HasPrefix(value, filePrefix) {
+			continue
+		}
+		if ref != "" {
+			return false, nil
+		}
+		ref = value
+		if len(ref) != len(filePrefix)+43 {
+			return false, nil
+		}
+	}
+	var ready bool
+	err := tx.QueryRow(ctx, `SELECT COALESCE(bool_and(file=$3 AND status='ready' AND store='local' AND size<=$4 AND started_at>clock_timestamp()-interval '1 hour'), $3='')
+ FROM tongmun.files WHERE owner=$1 AND message_id=$2 AND status IN ('ready','uploading')`, req.Publisher, req.ID, ref, limit).Scan(&ready)
+	return ready, err
 }

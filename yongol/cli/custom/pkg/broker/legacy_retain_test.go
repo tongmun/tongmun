@@ -29,24 +29,10 @@ import (
 // 이 판이 접수한 메시지에는 fingerprint나 cleared_at 가운데 적어도 하나가 늘 차 있다.
 // 둘 다 NULL인 행은 그 전부터 있던 메시지이고 아무것도 치우지 않는다.
 
-const (
-	maxUnacked   = 7 * 24 * time.Hour  // 미확인 원문을 둘 수 있는 가장 긴 기간
-	duplicateFor = 7 * 24 * time.Hour  // 같은 id의 재발행을 견주는 기간
-	historyFor   = 30 * 24 * time.Hour // 전달 이력을 두는 기간
-)
-
-// unackedFor는 확인하지 않은 배달의 원문을 두는 기간이다. 서버를 열기 전에만 바꾼다.
-var unackedFor = maxUnacked
-
-func checkRetention() error {
-	if unackedFor <= 0 || unackedFor > maxUnacked {
-		return errors.New("미확인 메시지의 보존 기간은 0보다 길고 7일을 넘지 않아야 합니다")
-	}
-	return nil
-}
-
 // retainSchema는 schema 다음에 돌린다. 이미 있는 행의 새 열은 모두 NULL로 남는다.
 const retainSchema = `
+ALTER TABLE tongmun.messages ADD COLUMN IF NOT EXISTS kind text NOT NULL DEFAULT '' CHECK (kind IN ('','report','command'));
+ALTER TABLE tongmun.messages ADD COLUMN IF NOT EXISTS recipient text NOT NULL DEFAULT '';
 ALTER TABLE tongmun.messages ADD COLUMN IF NOT EXISTS fingerprint text;
 ALTER TABLE tongmun.messages ADD COLUMN IF NOT EXISTS cleared_at timestamptz;
 ALTER TABLE tongmun.deliveries ADD COLUMN IF NOT EXISTS expired_at timestamptz;
@@ -61,8 +47,8 @@ const retainComplete = `
 SELECT to_regclass('tongmun.messages_full') IS NOT NULL AND to_regclass('tongmun.messages_compared') IS NOT NULL
    AND to_regclass('tongmun.messages_past') IS NOT NULL AND to_regclass('tongmun.messages_reply') IS NOT NULL
    AND to_regclass('tongmun.deliveries_message') IS NOT NULL
-   AND (SELECT count(*) = 3 FROM pg_attribute WHERE NOT attisdropped AND (
-        attrelid = to_regclass('tongmun.messages') AND attname IN ('fingerprint', 'cleared_at') OR
+   AND (SELECT count(*) = 5 FROM pg_attribute WHERE NOT attisdropped AND (
+        attrelid = to_regclass('tongmun.messages') AND attname IN ('fingerprint', 'cleared_at', 'kind', 'recipient') OR
         attrelid = to_regclass('tongmun.deliveries') AND attname = 'expired_at'))`
 
 func setupRetention(ctx context.Context, tx pgx.Tx) error {

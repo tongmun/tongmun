@@ -53,11 +53,7 @@ func GrantKey(ctx context.Context, tx pgx.Tx, owner, name, keyHash string, publi
 			return err
 		}
 	}
-	_, err = tx.Exec(ctx, `
-		INSERT INTO tongmun.registrations (instance, publish, subscribe) VALUES ($1, $2, $3)
-		ON CONFLICT (instance) DO UPDATE
-		SET publish = EXCLUDED.publish, subscribe = EXCLUDED.subscribe, registered_at = now()`, name, publish, subscribe)
-	return err
+	return nil
 }
 
 // renew는 이름의 키, 주제, 만료 시각을 바꾼다. 메시지와 전달 기록은 이름에 달려 있어 그대로 이어진다.
@@ -80,7 +76,7 @@ func renew(ctx context.Context, tx pgx.Tx, owner, name, keyHash string, publish,
 	}
 	// 판정한 뒤에 관리자가 행을 바꿨으면(철회 등) 덮어쓰지 않는다. 다시 허락하면 바뀐 행으로 판정한다.
 	done, err := tx.Exec(ctx, `
-		UPDATE tongmun.approvals SET token_hash = $2, publish = $3, subscribe = $4, expires_at = `+expiry+`
+		UPDATE tongmun.approvals SET token_hash = $2, file_limit = LEAST(file_limit,41943040), publish = $3, subscribe = $4, expires_at = `+expiry+`
 		WHERE instance = $1 AND xmin::text = $5`, name, keyHash, publish, subscribe, revision, lifetime.Microseconds())
 	if err != nil {
 		return err

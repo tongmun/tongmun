@@ -1,15 +1,11 @@
 package broker
 
 import (
-	"context"
 	"errors"
-	"fmt"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
-
-	"github.com/coder/websocket"
 )
 
 var (
@@ -143,60 +139,6 @@ func TestWaitEndsWithKey(t *testing.T) {
 }
 
 // 소유자가 있는 토큰으로 열린 WebSocket 연결도 쉬는 동안 다시 확인한다.
-func TestOwnedConnectionCloses(t *testing.T) {
-	db := store(t)
-	send := grant(t, db, "send", []string{"a"}, []string{})
-	token := strings.Repeat("w", 64)
-	do(t, db, `INSERT INTO tongmun.users (id, issuer, subject, email) VALUES ('u2', 'i', 's2', 'other')`)
-	do(t, db, `INSERT INTO tongmun.approvals (instance, token_hash, expires_at, publish, subscribe, owner) VALUES ('mine', $1, 'infinity', '{}', '{a}', 'u2')`, digest([]byte(token)))
-	// 허용 목록은 띄울 때 정해진다. 도는 동안의 변화는 소유자의 이메일로 만든다.
-	allowOnly("e", "other") // 발행은 이 프로세스에서 한다
-	t.Cleanup(func() { allowOnly("e") })
-	serve := func(env ...string) *process {
-		p := spawn(t, db, fmt.Sprintf("ws://127.0.0.1:%d/ws", port(t)), env...)
-		return p.ready(p.addr)
-	}
-	for _, server := range []*process{serve(signIn("e")...), serve(signIn("")...), serve()} {
-		if _, status := server.dial(token); status != 401 {
-			t.Fatal("허용 목록에 없거나 로그인이 닫혔는데 붙습니다:", status)
-		}
-	}
-	server := serve(signIn("e,other")...)
-	email := func(to string) { t.Helper(); do(t, db, `UPDATE tongmun.users SET email = $1 WHERE id = 'u2'`, to) }
-	open := func() peer {
-		p := server.connect(token)
-		p.send(`{"type":"register","version":1,"instance":"mine","publish":[],"subscribe":["a"]}`)
-		p.read(`{"type":"registered","version":1,"instance":"mine"}`)
-		return p
-	}
-	closes := func(p peer) {
-		t.Helper()
-		ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
-		defer cancel()
-		if _, _, err := p.ws.Read(ctx); err == nil || ctx.Err() != nil {
-			t.Fatal("연결이 남아 있습니다")
-		}
-	}
-	delivery := `{"type":"delivery","version":1,"publisher":"send","id":"1","topic":"a","occurred_at":"2026-12-24T09:10:00.5+09:00","subject":"s","payload":{}}`
-	p := open()
-	want(t, opPublish, send, message("1", "a", `{}`, ""), 200, "")
-	p.read(delivery)
-	email("gone")
-	closes(p)
-	if _, status := server.dial(token); status != 401 {
-		t.Fatal(status)
-	}
-	email("other")
-	p = open()
-	p.read(delivery) // 확인하지 않은 배달을 다시 받는다
-	p.ws.Close(websocket.StatusNormalClosure, "")
-	do(t, db, `UPDATE tongmun.approvals SET expires_at = clock_timestamp() + interval '1200 milliseconds' WHERE instance = 'mine'`)
-	p = open()
-	p.read(delivery)
-	closes(p)
-}
-
-// 0.1.1에서 온 승인에는 소유자가 없다. 로그인이 꺼져 있어도 그대로 산다.
 func TestUpgradedApprovalsHaveNoOwner(t *testing.T) {
 	db := empty(t)
 	old, _, _ := strings.Cut(schema, "-- 0.1.1 뒤에 더한 것")

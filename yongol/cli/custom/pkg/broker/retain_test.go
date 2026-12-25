@@ -451,38 +451,6 @@ func TestExistingMessagesAreLeftAlone(t *testing.T) {
 }
 
 // 늦은 확인을 거절한 연결은 다음 배달을 이어 받는다. 다시 붙어도 끝난 배달은 오지 않는다.
-func TestLateAckReleasesConnection(t *testing.T) {
-	db := store(t)
-	logged(t)
-	ask := grant(t, db, "ask", []string{"q"}, []string{})
-	token := strings.Repeat("w", 64)
-	do(t, db, `INSERT INTO tongmun.approvals (instance, token_hash, expires_at, publish, subscribe) VALUES ('bot', $1, 'infinity', '{}', '{q}')`, digest([]byte(token)))
-	server := launch(t, db)
-	open := func() peer {
-		p := server.connect(token)
-		p.send(`{"type":"register","version":1,"instance":"bot","publish":[],"subscribe":["q"]}`)
-		p.read(`{"type":"registered","version":1,"instance":"bot"}`)
-		return p
-	}
-	delivery := `{"type":"delivery","version":1,"publisher":"ask","id":"%s","topic":"q","occurred_at":"2026-12-24T09:10:00.5+09:00","subject":"s","payload":{}}`
-	bot := open()
-	want(t, opPublish, ask, message("1", "q", `{}`, ""), 200, "")
-	bot.read(fmt.Sprintf(delivery, "1"))
-	want(t, opPublish, ask, message("2", "q", `{}`, ""), 200, "")
-	older(t, db, "1", 7*day)
-	clean(t, db, time.Now())
-	bot.send(`{"type":"ack","version":1,"publisher":"ask","id":"1"}`)
-	bot.read(`{"type":"error","version":1,"code":"확인할 배달 없음"}`)
-	bot.read(fmt.Sprintf(delivery, "2"))
-	bot.ws.CloseNow()
-	bot = open()
-	bot.read(fmt.Sprintf(delivery, "2"))
-	bot.send(`{"type":"ack","version":1,"publisher":"ask","id":"2"}`)
-	bot.read(`{"type":"acked","version":1,"publisher":"ask","id":"2"}`)
-	bot.silent()
-}
-
-// flood는 기간이 지난 미확인 메시지를 이름 둘 앞에 쌓는다.
 func flood(t *testing.T, db *pgxpool.Pool, n int) {
 	t.Helper()
 	grant(t, db, "ask", []string{"q"}, []string{})
@@ -597,6 +565,7 @@ func TestRetentionLimits(t *testing.T) {
 		if ok {
 			continue
 		}
+		t.Setenv("MSGMAN_UNACKED_FOR", period.String())
 		if err := Open(nil, nil); err == nil || !strings.Contains(err.Error(), "보존 기간") {
 			t.Errorf("%v: %v", period, err)
 		}

@@ -86,7 +86,7 @@ func TestWaitingEndsClean(t *testing.T) {
 		c := flow{gc, tm.NewContext()}
 		c.Set("current-claim", claim)
 		c.Set("request", map[string]any{"wait": int64(30)})
-		err := Deliveries(c, tm.Backing{
+		err := legacyDeliveries(c, tm.Backing{
 			tm.InSpec{Name: "request", Value: tm.CtxRef{Path: []string{"request"}}},
 			tm.OutSpec{Name: "body", Path: []string{"body"}},
 		})

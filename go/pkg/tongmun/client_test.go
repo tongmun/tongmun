@@ -322,7 +322,7 @@ func TestPublishWhileReceiving(t *testing.T) {
 	}
 	m := <-got
 	if m.Publisher != "synthetic-b" || m.ID != "d1" || m.Topic != "t.in" || m.Subject != "s" || string(m.Payload) != `{"n":1}` ||
-		m.OccurredAt.Format(time.RFC3339) != "2026-01-02T03:04:05+09:00" {
+		m.OccurredAt.Format(time.RFC3339) != "2026-01-02T03:04:05+09:00" || m.ReplyTo != nil || m.Kind != "report" || m.Recipient != nil {
 		t.Errorf("delivery = %+v", m)
 	}
 	if err := c.Ack(ctx, m); err != nil {
@@ -489,8 +489,208 @@ func TestContractViolationsCloseConnection(t *testing.T) {
 	})
 }
 
+// reply_to는 계약의 messageRef 그대로이고 이 클라이언트의 요청을 가리켜야 한다.
+// 거절하지 않는 구현에서도 멈추지 않도록 done이 아니라 Receive의 결과를 기다린다.
+func TestDeliveryReplyTo(t *testing.T) {
+	receive := func(t *testing.T, ref string) (Message, error) {
+		c := dialScript(t, func(p *peer) {
+			p.register()
+			p.send(strings.Replace(delivery("d1"), `"payload":`, `"reply_to":`+ref+`,"payload":`, 1))
+			p.untilClosed()
+		})
+		ctx, cancel := context.WithTimeout(context.Background(), prompt)
+		defer cancel()
+		return c.Receive(ctx)
+	}
+	withID := func(id string) string { return `{"publisher":"synthetic-a","id":"` + id + `"}` }
+
+	for name, ref := range map[string]string{
+		"보통":     withID("e1"),
+		"256바이트": withID(strings.Repeat("가", 85) + "x"),
+	} {
+		t.Run("허용/"+name, func(t *testing.T) {
+			var want MessageRef
+			if err := json.Unmarshal([]byte(ref), &want); err != nil {
+				t.Fatal(err)
+			}
+			if m, err := receive(t, ref); err != nil || m.ID != "d1" || m.ReplyTo == nil || *m.ReplyTo != want {
+				t.Errorf("배달 = %+v, %v", m, err)
+			}
+		})
+	}
+	for name, ref := range map[string]string{
+		"null":              `null`,
+		"문자열":               `"e1"`,
+		"배열":                `[]`,
+		"빈 객체":              `{}`,
+		"publisher 없음":      `{"id":"e1"}`,
+		"id 없음":             `{"publisher":"synthetic-a"}`,
+		"publisher null":    `{"publisher":null,"id":"e1"}`,
+		"id null":           `{"publisher":"synthetic-a","id":null}`,
+		"id 숫자":             `{"publisher":"synthetic-a","id":1}`,
+		"publisher 대소문자":    `{"Publisher":"synthetic-a","id":"e1"}`,
+		"id 대소문자":           `{"publisher":"synthetic-a","ID":"e1"}`,
+		"추가 필드":             `{"publisher":"synthetic-a","id":"e1","topic":"t.out"}`,
+		"대소문자만 다른 추가 필드":    `{"publisher":"synthetic-a","id":"e1","ID":"e1"}`,
+		"다른 요청자":            `{"publisher":"synthetic-b","id":"e1"}`,
+		"대소문자가 다른 요청자":      `{"publisher":"Synthetic-a","id":"e1"}`,
+		"빈 publisher":       `{"publisher":"","id":"e1"}`,
+		"빈 id":              withID(""),
+		"257바이트 id":         withID(strings.Repeat("x", 257)),
+		"256자 이하 258바이트 id": withID(strings.Repeat("가", 86)),
+		"257바이트 publisher":  `{"publisher":"` + strings.Repeat("x", 257) + `","id":"e1"}`,
+		"앞 공백 id":           withID(" e1"),
+		"뒤 공백 id":           withID("e1 "),
+		"줄바꿈 id":            withID(`e\n1`),
+		"NUL id":            withID(`e\u00001`),
+	} {
+		t.Run("거절/"+name, func(t *testing.T) {
+			if m, err := receive(t, ref); !errors.Is(err, errProtocol) {
+				t.Errorf("배달 = %+v, err = %v, 원하는 오류 = %v", m, err, errProtocol)
+			}
+		})
+	}
+}
+
+func TestPublishReplyTo(t *testing.T) {
+	ctx := testContext(t)
+	c := dialScript(t, func(p *peer) {
+		p.register()
+		p.send(delivery("ask"))
+		var previous map[string]any
+		for i := 0; i < 2; i++ {
+			f := p.expect("publish")
+			if !reflect.DeepEqual(f["reply_to"], map[string]any{"publisher": "synthetic-b", "id": "ask"}) {
+				t.Error("요청 참조가 달라졌습니다")
+			}
+			if i == 0 {
+				previous = f
+				p.send(`{"type":"error","version":1,"code":"답할 요청 없음"}`)
+			} else {
+				if !reflect.DeepEqual(previous, f) {
+					t.Error("재시도 본문이 달라졌습니다")
+				}
+				p.send(accepted("answer"))
+			}
+		}
+		p.expect("ack")
+		p.send(acked("ask"))
+		if f := p.untilClosed(); len(f) > 0 {
+			t.Errorf("추가 발행 %d건", len(f))
+		}
+	})
+	req, err := c.Receive(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := outgoing("answer")
+	for _, bad := range []MessageRef{{Publisher: req.Publisher}, {ID: req.ID}, {Publisher: "bad ", ID: req.ID}, {Publisher: req.Publisher, ID: strings.Repeat("가", 86)}} {
+		m.ReplyTo = &bad
+		if err := c.Publish(ctx, m); err == nil {
+			t.Fatal("잘못된 참조를 보냈습니다")
+		}
+	}
+	m.ReplyTo = &MessageRef{Publisher: req.Publisher, ID: req.ID}
+	m.Recipient = testRecipient("synthetic-c")
+	if err := c.Publish(ctx, m); err == nil {
+		t.Fatal("요청자가 아닌 수신자에게 답을 보냈습니다")
+	}
+	m.Recipient = nil
+	m.Kind = "command"
+	if err := c.Publish(ctx, m); err == nil {
+		t.Fatal("명령으로 답을 보냈습니다")
+	}
+	m.Kind = "report"
+	var rejected *rejectedError
+	if err := c.Publish(ctx, m); !errors.As(err, &rejected) || rejected.Code != "답할 요청 없음" {
+		t.Fatal(err)
+	}
+	if err := c.Publish(ctx, m); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Ack(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func testRecipient(s string) *string { return &s }
+func TestDeliveryKindAndRecipient(t *testing.T) {
+	receive := func(t *testing.T, fields string) (Message, error) {
+		c := dialScript(t, func(p *peer) {
+			p.register()
+			p.send(strings.Replace(delivery("d1"), `"payload":`, fields+`,"payload":`, 1))
+			p.untilClosed()
+		})
+		ctx, cancel := context.WithTimeout(context.Background(), prompt)
+		defer cancel()
+		return c.Receive(ctx)
+	}
+	for fields, want := range map[string][2]string{
+		`"kind":"report"`:                            {"report", ""},
+		`"kind":"command"`:                           {"command", ""},
+		`"recipient":"synthetic-a"`:                  {"report", "synthetic-a"},
+		`"kind":"command","recipient":"synthetic-a"`: {"command", "synthetic-a"},
+	} {
+		t.Run("허용/"+fields, func(t *testing.T) {
+			if m, err := receive(t, fields); err != nil || m.Kind != want[0] || (m.Recipient == nil) != (want[1] == "") || m.Recipient != nil && *m.Recipient != want[1] {
+				t.Errorf("배달 = %+v, %v", m, err)
+			}
+		})
+	}
+	for _, fields := range []string{
+		`"kind":""`, `"kind":null`, `"kind":1`, `"kind":"Report"`, `"kind":"query"`,
+		`"recipient":""`, `"recipient":null`, `"recipient":1`, `"recipient":["synthetic-a"]`,
+		`"recipient":"synthetic-b"`, `"recipient":"Synthetic-a"`, `"recipient":"synthetic-a "`,
+	} {
+		t.Run("거절/"+fields, func(t *testing.T) {
+			if m, err := receive(t, fields); !errors.Is(err, errProtocol) {
+				t.Errorf("배달 = %+v, err = %v, 원하는 오류 = %v", m, err, errProtocol)
+			}
+		})
+	}
+}
+
+// 비운 필드는 보내지 않고, 거절당해도 필드를 빼고 다시 보내지 않는다.
+func TestPublishKindAndRecipient(t *testing.T) {
+	sent := []struct{ kind, recipient string }{
+		{"", ""}, {"report", ""}, {"command", ""}, {"", "synthetic-b"}, {"command", "synthetic-b"},
+	}
+	c := dialScript(t, func(p *peer) {
+		p.register()
+		for _, want := range sent {
+			f := p.expect("publish")
+			for name, value := range map[string]string{"kind": want.kind, "recipient": want.recipient} {
+				if got, ok := f[name]; ok != (value != "") || ok && got != value {
+					t.Errorf("%s = %v, 원하는 값 = %q", name, got, value)
+				}
+			}
+			p.send(accepted("e1"))
+		}
+		p.expect("publish")
+		p.send(`{"type":"error","version":1,"code":"요청 형식 오류"}`)
+		if f := p.untilClosed(); len(f) > 0 {
+			t.Errorf("추가 발행 %d건", len(f))
+		}
+	})
+	ctx := testContext(t)
+	m := outgoing("e1")
+	for _, s := range sent {
+		m.Kind, m.Recipient = s.kind, nil
+		if s.recipient != "" {
+			m.Recipient = &s.recipient
+		}
+		if err := c.Publish(ctx, m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var rejected *rejectedError
+	if err := c.Publish(ctx, m); !errors.As(err, &rejected) || rejected.Code != "요청 형식 오류" {
+		t.Errorf("err = %v", err)
+	}
+}
+
 func TestMessageSizeLimit(t *testing.T) {
-	// 전송: delivery로 바꾼 크기가 정확히 1 MiB면 보내고 1바이트를 넘으면 보내지 않는다.
+	// 전송: 목록 봉투 64바이트를 포함해 정확히 1 MiB면 보내고 1바이트를 넘으면 보내지 않는다.
 	m := outgoing("e1")
 	m.Payload = json.RawMessage(`{"x":""}`)
 	frame, err := encodeFrame(publishFrame{Type: "delivery", Version: 1, ID: m.ID, Publisher: testInstance, Topic: m.Topic,
@@ -498,7 +698,7 @@ func TestMessageSizeLimit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	fill := strings.Repeat("x", maxMessageBytes-len(frame))
+	fill := strings.Repeat("x", maxMessageBytes-64-len(frame))
 	c := dialScript(t, func(p *peer) {
 		p.register()
 		p.expect("publish")
@@ -534,7 +734,7 @@ func TestMessageSizeLimit(t *testing.T) {
 
 // 통문 서버가 정한 거절 사유는 그대로 알리고 모르는 문장은 가린다. 거절해도 연결은 살아 있다.
 func TestRejectionCodes(t *testing.T) {
-	codes := map[string]string{"message_conflict": "message_conflict", "처음 보는 문장": "(숨김)"}
+	codes := map[string]string{"전달 불가": "전달 불가", "파일 준비 안 됨": "파일 준비 안 됨", "message_conflict": "message_conflict", "처음 보는 문장": "(숨김)"}
 	for code := range knownCodes {
 		codes[code] = code
 	}
@@ -556,14 +756,21 @@ func TestPublishRejectsBadMessage(t *testing.T) {
 	extra := make(chan []map[string]any, 1)
 	c := dialScript(t, func(p *peer) { p.register(); extra <- p.untilClosed() })
 	for name, change := range map[string]func(*Message){
-		"id":         func(m *Message) { m.ID = "" },
-		"topic":      func(m *Message) { m.Topic = "" },
-		"시각":         func(m *Message) { m.OccurredAt = time.Time{} },
-		"payload 배열": func(m *Message) { m.Payload = json.RawMessage(`[]`) },
-		"payload 없음": func(m *Message) { m.Payload = nil },
-		"payload":    func(m *Message) { m.Payload = json.RawMessage(`{`) },
-		"UTF-8":      func(m *Message) { m.Subject = "\xff" },
-		"publisher":  func(m *Message) { m.Publisher = "synthetic-b" },
+		"id":               func(m *Message) { m.ID = "" },
+		"topic":            func(m *Message) { m.Topic = "" },
+		"시각":               func(m *Message) { m.OccurredAt = time.Time{} },
+		"payload 배열":       func(m *Message) { m.Payload = json.RawMessage(`[]`) },
+		"payload 없음":       func(m *Message) { m.Payload = nil },
+		"payload":          func(m *Message) { m.Payload = json.RawMessage(`{`) },
+		"UTF-8":            func(m *Message) { m.Subject = "\xff" },
+		"publisher":        func(m *Message) { m.Publisher = "synthetic-b" },
+		"kind":             func(m *Message) { m.Kind = "query" },
+		"kind 대소문자":        func(m *Message) { m.Kind = "Report" },
+		"recipient 빈 값":    func(m *Message) { m.Recipient = testRecipient("") },
+		"recipient 공백":     func(m *Message) { m.Recipient = testRecipient(" synthetic-b") },
+		"recipient 줄바꿈":    func(m *Message) { m.Recipient = testRecipient("a\nb") },
+		"recipient UTF-8":  func(m *Message) { m.Recipient = testRecipient("\xff") },
+		"recipient 257바이트": func(m *Message) { m.Recipient = testRecipient(strings.Repeat("x", 257)) },
 	} {
 		m := outgoing("e1")
 		change(&m)

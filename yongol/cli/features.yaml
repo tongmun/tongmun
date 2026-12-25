@@ -9,7 +9,7 @@ features:
         public: true
   - id: message
     name: 업무 메시지 중개
-    desc: 토문 사이의 업무 메시지를 PostgreSQL에 보존한다.
+    desc: 외부 인증과 서비스별 권한을 검증하고 업무 메시지 연결을 MsgMan으로 중계한다.
     ops:
       - op: Serve
         path: "tongmun serve"
@@ -32,13 +32,31 @@ features:
         desc: 키의 이름과 허락된 주제를 답한다. 키는 broker가 확인한다.
       - op: PublishMessage
         path: POST /v1/messages
-        desc: 키의 이름으로 메시지 하나를 발행한다. 키는 broker가 확인한다.
+        desc: 호환 경로. 인증 후 503을 반환한다. 발행은 WSS를 사용한다.
       - op: ListDeliveries
         path: GET /v1/deliveries
-        desc: 키 앞으로 쌓인 미확인 배달을 준다. 없으면 기다린다. 키는 broker가 확인한다.
+        desc: 호환 경로. 인증 후 503을 반환한다. 조회는 WSS를 사용한다.
       - op: AckDelivery
         path: POST /v1/deliveries/ack
-        desc: 받은 배달 하나의 수신을 기록한다. 키는 broker가 확인한다.
+        desc: 호환 경로. 인증 후 503을 반환한다. 확인은 WSS를 사용한다.
+      - op: StartFile
+        path: POST /v1/files
+        desc: 메시지 하나에 묶을 파일의 올리기를 청하고 올릴 곳을 받는다. 키는 broker가 확인한다.
+      - op: GetFile
+        path: GET /v1/files/{id}
+        desc: 참조로 배달받은 파일을 수신 확인 전에 받는다.
+      - op: WriteFile
+        path: PUT /v1/files/content
+        desc: 로컬에 두는 파일의 다음 조각을 받는다. 키는 broker가 확인한다.
+      - op: ReadFile
+        path: POST /v1/files/content
+        desc: 배달받은 메시지에 묶인, 로컬에 둔 파일의 내용을 준다. 키는 broker가 확인한다.
+      - op: CompleteFile
+        path: POST /v1/files/complete
+        desc: 올린 내용을 확인하고 올리기를 끝맺는다. 키는 broker가 확인한다.
+      - op: DownloadFile
+        path: POST /v1/files/download
+        desc: 배달받은 메시지에 묶인 파일의 크기와 해시를 준다. 키는 broker가 확인한다.
   - id: login
     name: 키 발급
     desc: 사람이 구글 로그인과 2단계 인증을 거쳐 키 발급 청을 허락하거나 거절한다.

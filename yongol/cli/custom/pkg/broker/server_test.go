@@ -25,6 +25,11 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
+const (
+	policyViolation = 1008
+	internalError   = 1011
+)
+
 // 이 파일의 시험은 생성된 실행 파일(cmd/tongmun)을 띄워 바깥에서 본다.
 
 // program은 생성된 서버를 한 번 빌드한다. -race로 돌리면 서버도 그렇게 빌드한다.
@@ -288,202 +293,12 @@ func (p peer) ack(publisher, id string) {
 }
 
 // 형식이 틀린 프레임은 거절하고 연결은 둔다. 1 MiB를 넘는 프레임만 연결을 닫는다.
-func TestInvalidFramesKeepConnection(t *testing.T) {
-	db := store(t)
-	token := wire(t, db, "office-a", []string{"git.requested"}, []string{})
-	c := launch(t, db).connect(token)
-	refused := `{"type":"error","version":1,"code":"요청 형식 오류"}`
-	for _, tt := range [][]badFrame{badJSON(), badFields(t)} {
-		for _, bad := range tt {
-			t.Run(bad.name, func(t *testing.T) {
-				q := peer{t, c.ws}
-				q.send(bad.data)
-				q.read(refused)
-			})
-		}
-	}
-	for _, version := range []string{"2", "1.0", "18446744073709551616"} {
-		c.send(strings.Replace(ackJSON, `"version":1`, `"version":`+version, 1))
-		c.read(refused)
-	}
-	if err := c.ws.Write(t.Context(), websocket.MessageBinary, []byte(ackJSON)); err != nil {
-		t.Fatal(err)
-	}
-	c.read(refused)
-	c.send(ackJSON)
-	c.read(`{"type":"error","version":1,"code":"등록 전 요청"}`)
-	c.register("office-a", `"git.requested"`, ``)
-
-	// 배달로 바꾼 크기가 꼭 1 MiB인 발행까지 받는다.
-	room := maxSize - len(deliveryOf("office-a", "big", "git.requested", `{"n":""}`))
-	c.publish("office-a", "big", "git.requested", `{"n":"`+strings.Repeat("<", room)+`"}`)
-	c.send(fmt.Sprintf(publication, "office-a", "big2", "git.requested", `{"n":"`+strings.Repeat("a", room)+`"}`))
-	c.read(refused)
-	if err := c.ws.Write(t.Context(), websocket.MessageText, []byte(strings.Repeat(" ", maxSize)+ackJSON)); err != nil {
-		t.Fatal(err)
-	}
-	c.closed(5*time.Second, websocket.StatusMessageTooBig)
-}
-
-func TestRefusalReasons(t *testing.T) {
-	db := store(t)
-	c := launch(t, db).connect(wire(t, db, "a", []string{"p", "q"}, []string{"s"}))
-	refused := func(data, code string) {
-		t.Helper()
-		c.send(data)
-		c.read(`{"type":"error","version":1,"code":"` + code + `"}`)
-	}
-	register := `{"type":"register","version":1,"instance":"%s","publish":["%s"],"subscribe":["%s"]}`
-	refused(fmt.Sprintf(register, "b", "p", "s"), "본인 아님")
-	refused(fmt.Sprintf(register, "a", "x", "s"), "발행 주제 권한 없음")
-	refused(fmt.Sprintf(register, "a", "p", "x"), "구독 주제 권한 없음")
-	refused(fmt.Sprintf(publication, "a", "1", "p", `{}`), "등록 전 요청")
-	c.register("a", `"p"`, `"s"`)
-	refused(`{"type":"unregister","version":1,"instance":"b"}`, "본인 아님")
-	refused(fmt.Sprintf(publication, "b", "1", "p", `{}`), "본인 아님")
-	refused(fmt.Sprintf(publication, "a", "1", "q", `{}`), "등록 안 된 발행 주제")
-	refused(`{"type":"ack","version":1,"publisher":"a","id":"1"}`, "확인할 배달 없음")
-	c.send(`{"type":"unregister","version":1,"instance":"a"}`)
-	c.read(`{"type":"unregistered","version":1,"instance":"a"}`)
-	refused(fmt.Sprintf(publication, "a", "1", "p", `{}`), "등록 전 요청")
-}
-
-// payload는 받은 글자 그대로 저장하고 배달한다. 같은 뜻의 재발행은 받아들이고 수의 표기가 다르면 충돌이다.
-func TestPayloadKeepsItsText(t *testing.T) {
-	db := store(t)
-	c := launch(t, db).connect(wire(t, db, "a", []string{"p"}, []string{"p"}))
-	c.register("a", `"p"`, `"p"`)
-	payload := `{"z":18446744073709551616,"a":1.50,"e":1E+2,"m":-0,"키":"<&>` + "\u2028" + `\ud800","occurred-at":1,"Key_a":{"b":1,"a":2}}`
-	c.publish("a", "1", "p", payload)
-	c.read(deliveryOf("a", "1", "p", payload))
-	if got := one[string](t, db, `SELECT payload FROM tongmun.messages`); got != payload {
-		t.Fatal(got)
-	}
-	c.publish("a", "1", "p", " "+payload+" ")
-	c.send(fmt.Sprintf(publication, "a", "1", "p", strings.Replace(payload, "1.50", "1.5", 1)))
-	c.read(`{"type":"error","version":1,"code":"발행 내용 충돌"}`)
-
-	// 0.1.1이 저장한 원문도 같은 규칙으로 견주고 그대로 배달한다.
-	do(t, db, `INSERT INTO tongmun.messages (publisher, id, topic, occurred_at, subject, payload) VALUES
-		('a', '0', 'p', '2026-12-24T09:10:00Z', 's', '{ "n" : 1.0, "b":[1e3] }'), ('a', 'loose', 'p', '2026-12-24T9:10:00Z', 's', '{}')`)
-	do(t, db, `INSERT INTO tongmun.deliveries (instance, publisher, id) VALUES ('a', 'a', '0'), ('a', 'a', 'loose')`)
-	c.publish("a", "0", "p", `{"b":[1e3],"n":1.0}`)
-	c.ack("a", "1")
-	c.read(deliveryOf("a", "0", "p", `{"n":1.0,"b":[1e3]}`))
-	c.ack("a", "0")
-	c.read(strings.Replace(deliveryOf("a", "loose", "p", `{}`), "T09:", "T9:", 1)) // 그때 받아들인 느슨한 시각도 막히지 않는다
-}
-
-// 연결마다 미확인 배달은 한 건이고 접수한 순서로 온다. 등록을 바꾸면 그 등록에 맞춘다.
-func TestDeliveryOrder(t *testing.T) {
-	db := store(t)
-	server := launch(t, db)
-	pub := server.connect(wire(t, db, "pub", []string{"p", "q"}, []string{}))
-	pub.register("pub", `"p","q"`, ``)
-	token := wire(t, db, "sub", []string{}, []string{"p", "q"})
-	sub := server.connect(token)
-	sub.register("sub", ``, `"p","q"`)
-	for i := range 20 {
-		pub.publish("pub", fmt.Sprint(i), []string{"p", "q"}[i%2], `{}`)
-	}
-	for i := range 4 {
-		sub.read(deliveryOf("pub", fmt.Sprint(i), []string{"p", "q"}[i%2], `{}`))
-		sub.silent() // 확인하기 전에는 다음 것이 오지 않는다
-		sub.ack("pub", fmt.Sprint(i))
-	}
-	sub.read(deliveryOf("pub", "4", "p", `{}`))
-	sub.register("sub", ``, `"p","q"`) // 같은 연결의 재등록은 보낸 배달을 다시 보내지 않는다
-	sub.silent()
-	sub.register("sub", ``, `"q"`) // 기다리던 배달의 주제를 빼면 다음 주제로 넘어간다
-	sub.read(deliveryOf("pub", "5", "q", `{}`))
-	sub.send(`{"type":"unregister","version":1,"instance":"sub"}`)
-	sub.read(`{"type":"unregistered","version":1,"instance":"sub"}`)
-	time.Sleep(recheck + 200*time.Millisecond)
-	sub.send(`{"type":"ack","version":1,"publisher":"pub","id":"5"}`)
-	sub.read(`{"type":"error","version":1,"code":"등록 전 요청"}`)
-	sub.register("sub", ``, `"p","q"`)
-	for i := 4; i < 20; i++ {
-		sub.read(deliveryOf("pub", fmt.Sprint(i), []string{"p", "q"}[i%2], `{}`))
-		sub.ack("pub", fmt.Sprint(i))
-	}
-}
-
-// 새 접속은 읽지도 닫지도 않는 옛 접속을 바로 밀어내고, 미확인 배달을 다시 받는다.
-func TestNewConnectionReplacesOld(t *testing.T) {
-	db := store(t)
-	server := launch(t, db)
-	token := wire(t, db, "a", []string{"p"}, []string{"p"})
-	stuck := server.connect(token)
-	stuck.register("a", `"p"`, `"p"`)
-	stuck.publish("a", "1", "p", `{}`)
-	stuck.read(deliveryOf("a", "1", "p", `{}`))
-	for range 5 {
-		start := time.Now()
-		next := server.connect(token)
-		next.register("a", `"p"`, `"p"`)
-		next.read(deliveryOf("a", "1", "p", `{}`))
-		if took := time.Since(start); took > 3*time.Second {
-			t.Fatal("옛 접속을 기다렸습니다:", took)
-		}
-		stuck.closed(5*time.Second, policyViolation)
-		stuck = next
-	}
-	stuck.ack("a", "1")
-	stuck.silent()
-}
-
-// 유휴 연결도 승인이 끊기거나, 만료되거나, 바뀌면 닫힌다. 다시 접속하면 401이다.
-func TestOpenConnectionIsRechecked(t *testing.T) {
-	db := store(t)
-	server := launch(t, db)
-	for name, spoil := range map[string]string{
-		"철회": `UPDATE tongmun.approvals SET revoked_at = now() WHERE instance = $1`,
-		"만료": `UPDATE tongmun.approvals SET expires_at = now() WHERE instance = $1`,
-		"교체": `UPDATE tongmun.approvals SET token_hash = 'other' WHERE instance = $1`,
-	} {
-		t.Run(name, func(t *testing.T) {
-			token := wire(t, db, name, []string{}, []string{})
-			c := server.connect(token)
-			c.register(name, ``, ``)
-			do(t, db, spoil, name)
-			c.closed(2*time.Second, policyViolation)
-			if _, status := server.dial(token); status != 401 {
-				t.Fatal(status)
-			}
-		})
-	}
-	t.Run("철회 뒤의 요청", func(t *testing.T) {
-		c := server.connect(wire(t, db, "late", []string{"p"}, []string{}))
-		c.register("late", `"p"`, ``)
-		do(t, db, `UPDATE tongmun.approvals SET revoked_at = now() WHERE instance = 'late'`)
-		c.send(fmt.Sprintf(publication, "late", "1", "p", `{}`))
-		c.closed(2*time.Second, policyViolation) // 답하지 않고 닫는다
-		if one[int](t, db, `SELECT count(*) FROM tongmun.messages`) != 0 {
-			t.Fatal("철회한 이름의 발행이 저장됐습니다")
-		}
-	})
-}
-
-// 저장소에 닿지 못해 닫을 때는 승인을 잃은 것(1008)과 다른 부호를 쓴다. 토문은 다시 접속하면 된다.
-func TestStoreFailureIsNotRevocation(t *testing.T) {
-	db := store(t)
-	s := launch(t, db)
-	for _, table := range []string{"approvals", "deliveries"} {
-		p := s.connect(wire(t, db, "store-"+table, []string{}, []string{"store.none"}))
-		p.register("store-"+table, ``, `"store.none"`)
-		if _, err := db.Exec(t.Context(), `ALTER TABLE tongmun.`+table+` RENAME TO away`); err != nil {
-			t.Fatal(err)
-		}
-		p.closed(5*time.Second, websocket.StatusInternalError)
-		if _, err := db.Exec(t.Context(), `ALTER TABLE tongmun.away RENAME TO `+table); err != nil {
-			t.Fatal(err)
-		}
-	}
-}
-
 func TestUpgradeIsRefused(t *testing.T) {
 	db := store(t)
-	server := launch(t, db)
+	httpsPort := port(t)
+	env := append(signIn("e"), fmt.Sprintf("BACKEND_HTTP_PORT=%d", httpsPort))
+	server := spawn(t, db, fmt.Sprintf("ws://127.0.0.1:%d/ws", port(t)), env...)
+	server.ready(server.addr)
 	token := wire(t, db, "a", []string{}, []string{})
 	key := grant(t, db, "key", []string{}, []string{})
 	for _, tt := range []struct {
@@ -491,14 +306,14 @@ func TestUpgradeIsRefused(t *testing.T) {
 		header     http.Header
 		status     int
 	}{
-		{"정상", "/ws", http.Header{"Authorization": bearer(token)}, 101},
+		{"평문 거절", "/ws", http.Header{"Authorization": bearer(token)}, 401},
 		{"토큰 없음", "/ws", nil, 401},
 		{"모르는 토큰", "/ws", http.Header{"Authorization": bearer(strings.Repeat("z", 40))}, 401},
 		{"토큰 둘", "/ws", http.Header{"Authorization": {"Bearer " + token, "Bearer " + token}}, 401},
 		{"https 문의 키", "/ws", http.Header{"Authorization": bearer(key)}, 401},
-		{"Origin", "/ws", http.Header{"Authorization": bearer(token), "Origin": {"http://" + server.addr}}, 404},
-		{"질의", "/ws?x=1", http.Header{"Authorization": bearer(token)}, 404},
-		{"빈 질의", "/ws?", http.Header{"Authorization": bearer(token)}, 404},
+		{"Origin", "/ws", http.Header{"Authorization": bearer(token), "Origin": {"http://" + server.addr}}, 401},
+		{"질의", "/ws?x=1", http.Header{"Authorization": bearer(token)}, 401},
+		{"빈 질의", "/ws?", http.Header{"Authorization": bearer(token)}, 401},
 		{"끝의 빗금", "/ws/", http.Header{"Authorization": bearer(token)}, 404},
 		{"다른 경로", "/", http.Header{"Authorization": bearer(token)}, 404},
 	} {
@@ -507,7 +322,7 @@ func TestUpgradeIsRefused(t *testing.T) {
 		}
 	}
 	// 평문이면 https 문은 열지 않는다.
-	if c, err := net.Dial("tcp", "127.0.0.1:8444"); err == nil {
+	if c, err := net.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", httpsPort)); err == nil {
 		c.Close()
 		t.Error("평문인데 https 문이 열렸습니다")
 	}

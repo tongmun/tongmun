@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"net"
@@ -13,6 +14,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/coder/websocket"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -43,7 +46,7 @@ func database(ctx context.Context) (*pgxpool.Pool, error) {
 	}
 	c, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	if setup(c, pool) != nil {
+	if setupGateway(c, pool) != nil {
 		pool.Close()
 		return nil, errors.New("PostgreSQL 초기화 실패")
 	}
@@ -72,16 +75,39 @@ func Open(c tm.Context, _ tm.Backing) error {
 	if err != nil {
 		return err
 	}
+	unackedFor = maxUnacked
+	if raw := os.Getenv("MSGMAN_UNACKED_FOR"); raw != "" {
+		if unackedFor, err = time.ParseDuration(raw); err != nil {
+			return errors.New("MSGMAN_UNACKED_FOR 형식 오류")
+		}
+	}
 	if err := checkRetention(); err != nil {
 		return err
 	}
+	gateway, err := msgmanSettings(secure)
+	if err != nil {
+		return err
+	}
+	web, err := browserSettings()
+	if err != nil {
+		return err
+	}
+	if web != nil && !secure {
+		return badServices
+	}
 	ctx := tm.GoContext(c)
+	// 파일은 https 문으로만 주고받는다. 루프백 평문이면 둘 곳을 열지 않는다.
+	var files *folder
+	if secure {
+		if files, err = openFiles(ctx); err != nil {
+			return err
+		}
+	}
 	db, err := database(ctx)
 	if err != nil {
 		return err
 	}
 	opening = db
-	go keep(ctx, db)
 	serve.OnListen(func(l *serve.Listener) error {
 		if l.Name == "ws" {
 			l.Addr, l.Plain = addr, !secure
@@ -90,30 +116,72 @@ func Open(c tm.Context, _ tm.Backing) error {
 		}
 		return nil
 	})
-	relay.Hub.OnUpgrade(func(r *http.Request, client map[string]any) error { return approve(db, r, client) })
-	relay.Hub.OnOpen(func(c async.Client) { begin(db, c) })
-	relay.Hub.OnRefuse(refusal)
-	relay.Hub.OnAnswer(func(c async.Client, _ string, _ error) {
-		if s := find(c.ID); s != nil {
-			s.answered()
+	relay.Hub.OnUpgrade(func(r *http.Request, client map[string]any) error {
+		if err := approve(db, r, client); err != nil {
+			return err
 		}
+		if gateway == nil || !secure {
+			return &async.Refusal{Status: 503, Code: "unavailable", Message: "Service Unavailable"}
+		}
+		client["leaf"] = r.TLS.PeerCertificates[0].Raw
+		return nil
 	})
-	relay.Hub.OnClose(end)
+	relay.Hub.OnRelay(func(ctx context.Context, c async.Client, outer *websocket.Conn) error {
+		a := c.Facts["credential"].(credential)
+		raw := c.Facts["leaf"].([]byte)
+		if len(raw) == 0 || base64.StdEncoding.EncodedLen(len(raw)) > 16<<10 {
+			return errMsgman
+		}
+		h := http.Header{}
+		h.Set(forwardedCert, base64.StdEncoding.EncodeToString(raw))
+		inner, err := gateway.dial(ctx, h)
+		if err != nil {
+			return err
+		}
+		defer inner.CloseNow()
+		return bridge(ctx, db, a, c.Facts["instance"].(string), outer, inner)
+	})
 	if secure {
-		opened.Store(&door{db: db, closing: ctx.Done()})
+		if web != nil {
+			web.db = db
+		}
+		life, stop := context.WithCancel(ctx)
+		serve.OnHTTP(func(next http.Handler) http.Handler {
+			if web != nil {
+				next = web.wrap(next)
+			}
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/ws" {
+					gateway.desk(life, db, w, r)
+					return
+				}
+				next.ServeHTTP(w, r)
+			})
+		})
+		opened.Store(&door{db: db, closing: life.Done(), stop: stop, files: files, web: web})
+		if files != nil {
+			go tidyFiles(ctx, db, files)
+		}
 	}
 	return nil
 }
 
 // Close는 두 문이 모두 닫힌 뒤에 저장소를 닫는다.
 func Close(tm.Context, tm.Backing) error {
+	if d := opened.Swap(nil); d != nil {
+		d.stop()
+		if d.web != nil {
+			d.web.shutdown()
+		}
+		d.waits.shutdown()
+	}
 	opening.Close()
 	return nil
 }
 
 // approve는 연결을 열기 전에 누구인지 승인 목록과 대조한다. 찾은 이름과 신원 자료는 그 연결의 사실로 남는다.
 func approve(db *pgxpool.Pool, r *http.Request, client map[string]any) error {
-	if r.URL.RequestURI() != "/ws" || r.Header.Get("Origin") != "" {
+	if r.URL.RequestURI() != "/ws" || len(r.Header.Values("Origin")) != 0 {
 		return &async.Refusal{Status: 404, Code: "not_found", Message: "Not Found"}
 	}
 	unauthorized := &async.Refusal{Status: 401, Code: "unauthorized", Message: "Unauthorized"}
@@ -121,19 +189,23 @@ func approve(db *pgxpool.Pool, r *http.Request, client map[string]any) error {
 	if !ok {
 		return unauthorized
 	}
-	id, err := a.identity(r.Context(), db)
-	if err != nil || id == "" {
+	id, err := a.initial(r.Context(), db)
+	if err != nil {
+		return &async.Refusal{Status: 503, Code: "unavailable", Message: "Service Unavailable"}
+	}
+	if id == "" {
 		return unauthorized
 	}
 	r.Header.Del("Authorization")
+	r.Header.Del(forwardedCert)
 	client["instance"], client["credential"] = id, a
 	return nil
 }
 
 type credential struct {
-	revision        string
-	hash, cert, uri string
-	until           time.Time
+	revision, principal string
+	hash, cert, uri     string
+	until               time.Time
 }
 
 const matchCredential = `(($1::text <> '' AND cert_uri IS NULL AND token_hash=$1 AND $2::text='') OR
@@ -168,13 +240,26 @@ func credentials(r *http.Request) (credential, bool) {
 	return a, true
 }
 
+// 새 연결의 승인 조회가 풀 전체를 차지해 기존 세션의 재확인이 막히지 않게 한다.
+var handshakes = make(chan struct{}, maxStore/2)
+
+func (a *credential) initial(ctx context.Context, db *pgxpool.Pool) (string, error) {
+	select {
+	case handshakes <- struct{}{}:
+		defer func() { <-handshakes }()
+		return a.identity(ctx, db)
+	default:
+		return "", errMsgman
+	}
+}
+
 // identity는 지금 유효한 승인의 이름이다. 없으면 빈 문자열이다. 처음 찾은 승인 행이 그 뒤에 바뀌어도 빈 문자열이다.
 func (a *credential) identity(ctx context.Context, db *pgxpool.Pool) (string, error) {
 	c, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	var id, revision string
 	var s standing
-	err := db.QueryRow(c, `SELECT instance,xmin::text,`+standingColumns+` FROM tongmun.approvals WHERE `+matchCredential, a.hash, a.uri, a.cert).Scan(append([]any{&id, &revision}, s.fields()...)...)
+	err := db.QueryRow(c, `SELECT instance,xmin::text,COALESCE(owner,instance),`+standingColumns+` FROM tongmun.approvals WHERE `+matchCredential, a.hash, a.uri, a.cert).Scan(append([]any{&id, &revision, &a.principal}, s.fields()...)...)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return "", err
 	}
@@ -190,13 +275,24 @@ func (a *credential) identity(ctx context.Context, db *pgxpool.Pool) (string, er
 	return "", nil
 }
 
+// 생성한 호환 경로에는 원장을 붙이지 않는다. WSS 본문은 OnRelay에서만 전달한다.
+func Receive(c tm.Context, b tm.Backing) error    { return refuse("unavailable") }
+func Publish(c tm.Context, b tm.Backing) error    { return refuse("unavailable") }
+func Deliveries(c tm.Context, b tm.Backing) error { return refuse("unavailable") }
+func Ack(c tm.Context, b tm.Backing) error        { return refuse("unavailable") }
+
 // Funcs는 Tangdown이 부르는 함수다.
 var Funcs = tm.Registry{
-	"Open":       {Fn: Open, Usage: ""},
-	"Close":      {Fn: Close, Usage: ""},
-	"Receive":    {Fn: Receive, Usage: "in:\n  connection: string\nout:\n  instance: string\n  publisher: string\n  id: string\n"},
-	"Whoami":     {Fn: Whoami, Usage: "out:\n  name: string\n  publish: \"[]string\"\n  subscribe: \"[]string\"\n  expires-at: any\n"},
-	"Publish":    {Fn: Publish, Usage: "in:\n  request: map[string]any\nout:\n  status: string\n  publisher: string\n  id: string\n"},
-	"Deliveries": {Fn: Deliveries, Usage: "in:\n  request: map[string]any\nout:\n  body: string\n"},
-	"Ack":        {Fn: Ack, Usage: "in:\n  request: map[string]any\nout:\n  status: string\n  publisher: string\n  id: string\n"},
+	"Open":         {Fn: Open, Usage: ""},
+	"Close":        {Fn: Close, Usage: ""},
+	"Receive":      {Fn: Receive, Usage: "in:\n  connection: string\nout:\n  instance: string\n  publisher: string\n  id: string\n"},
+	"Whoami":       {Fn: Whoami, Usage: "out:\n  name: string\n  publish: \"[]string\"\n  subscribe: \"[]string\"\n  expires-at: any\n"},
+	"Publish":      {Fn: Publish, Usage: "in:\n  request: map[string]any\nout:\n  status: string\n  publisher: string\n  id: string\n"},
+	"Deliveries":   {Fn: Deliveries, Usage: "in:\n  request: map[string]any\nout:\n  body: string\n"},
+	"Ack":          {Fn: Ack, Usage: "in:\n  request: map[string]any\nout:\n  status: string\n  publisher: string\n  id: string\n"},
+	"StartFile":    {Fn: StartFile, Usage: "in:\n  message-id: string\n  size: int64\n  sha256: string\nout:\n  body: string\n"},
+	"WriteFile":    {Fn: WriteFile, Usage: "in:\n  file: string\n  offset: int64\nout:\n  body: string\n"},
+	"ReadFile":     {Fn: ReadFile, Usage: "in:\n  publisher: string\n  id: string\n  file: string\nout:\n  path: string\n"},
+	"CompleteFile": {Fn: CompleteFile, Usage: "in:\n  file: string\nout:\n  body: string\n"},
+	"DownloadFile": {Fn: DownloadFile, Usage: "in:\n  publisher: string\n  id: string\n  file: string\nout:\n  body: string\n"},
 }
