@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -389,5 +390,81 @@ func TestDeskGateway(t *testing.T) {
 	}
 	if one[bool](t, db, "SELECT to_regclass('tongmun.registrations') IS NOT NULL") {
 		t.Fatal("키 발급으로 등록표를 만들었습니다")
+	}
+}
+
+// 키 기반 허브는 전용 포트에 영향을 주지 않고 사용자별 상한, 메시지 상한 및 종료 코드를 지킨다.
+func TestDeskRelayLimitsAndShutdown(t *testing.T) {
+	db := store(t)
+	key := grant(t, db, "desk", []string{"ask"}, []string{"answer"})
+	certified(t, db, "office", officeURI, []string{"p"}, []string{"p"})
+	s := secure(t)
+	m := s.behind(t)
+	server := s.start(t, db)
+	desk := &process{t: t, addr: s.httpsAt, tls: s.with()}
+	open := func() (peer, peer) {
+		t.Helper()
+		outer := desk.connect(key)
+		select {
+		case l := <-m.links:
+			t.Cleanup(func() { l.ws.CloseNow() })
+			return outer, l.peer
+		case <-time.After(5 * time.Second):
+			t.Fatal("중계 연결이 없습니다")
+			return peer{}, peer{}
+		}
+	}
+	first, inner := open()
+	pass(first, inner, strings.Repeat("x", maxSize))
+	first.ws.Write(t.Context(), websocket.MessageText, []byte(strings.Repeat("x", maxSize+1)))
+	first.closed(5*time.Second, websocket.StatusMessageTooBig)
+	inner.ended()
+
+	var held []peer
+	for range maxKeyWaits {
+		outer, _ := open()
+		held = append(held, outer)
+	}
+	if _, status := desk.dial(key); status != http.StatusTooManyRequests {
+		t.Fatalf("키별 연결 상한 초과 시 응답 %d", status)
+	}
+	m.untouched()
+	// 키 한도가 다 차도 별도 허브의 기기 인증과 프레임 중계는 계속된다.
+	cert := s.ca.issue(identities(officeURI))
+	server.tls = s.with(cert)
+	device, status, err := server.open("/ws", nil)
+	if err != nil {
+		t.Fatal(status, err)
+	}
+	machine := m.link(cert)
+	pass(device, machine.peer, officeRegister)
+	pass(machine.peer, device, officeRegistered)
+	device.ws.CloseNow()
+	machine.ended()
+	for _, p := range held[1:] {
+		p.ws.CloseNow()
+	}
+	if err := server.cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	held[0].closed(8*time.Second, websocket.StatusGoingAway)
+	if err := server.wait(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDeskRelayDeclinesBeforeUpgrade(t *testing.T) {
+	db := store(t)
+	key := grant(t, db, "desk", []string{"ask"}, []string{"answer"})
+	s := secure(t)
+	m := s.behind(t)
+	s.start(t, db)
+	m.server.Close()
+	desk := &process{t: t, addr: s.httpsAt, tls: s.with()}
+	// 연결 직전 중단을 반복해도 대기 자리는 새지 않는다.
+	for range maxKeyWaits + 1 {
+		if _, status := desk.dial(key); status != http.StatusServiceUnavailable {
+			t.Fatalf("MsgMan 중단 시 응답 %d", status)
+		}
 	}
 }

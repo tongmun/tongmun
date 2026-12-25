@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"tongmun/internal/apikey"
+	"tongmun/internal/async"
 
 	"github.com/gin-gonic/gin"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -24,6 +25,7 @@ type door struct {
 	db      *pgxpool.Pool
 	closing <-chan struct{}
 	stop    context.CancelFunc
+	desk    *async.Hub
 	waits   waits
 	files   *folder
 }

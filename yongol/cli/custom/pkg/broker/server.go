@@ -146,19 +146,20 @@ func Open(c tm.Context, _ tm.Backing) error {
 			web.db = db
 		}
 		life, stop := context.WithCancel(ctx)
+		desk := async.NewHub(nil, nil) // 8444의 키 전용 연결만 맡는다
 		serve.OnHTTP(func(next http.Handler) http.Handler {
 			if web != nil {
 				next = web.wrap(next)
 			}
 			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path == "/ws" {
-					gateway.desk(life, db, w, r)
+					gateway.desk(desk, life, db, w, r)
 					return
 				}
 				next.ServeHTTP(w, r)
 			})
 		})
-		opened.Store(&door{db: db, closing: life.Done(), stop: stop, files: files, web: web})
+		opened.Store(&door{db: db, closing: life.Done(), stop: stop, desk: desk, files: files, web: web})
 		if files != nil {
 			go tidyFiles(ctx, db, files)
 		}
@@ -170,6 +171,10 @@ func Open(c tm.Context, _ tm.Backing) error {
 func Close(tm.Context, tm.Backing) error {
 	if d := opened.Swap(nil); d != nil {
 		d.stop()
+		// 생성된 서버는 이 hub를 모르므로 여기서 닫는다. 시한을 넘긴 연결은 hub가 끊는다.
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		d.desk.Shutdown(ctx)
+		cancel()
 		if d.web != nil {
 			d.web.shutdown()
 		}

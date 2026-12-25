@@ -20,6 +20,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"tongmun/internal/apikey"
+	"tongmun/internal/async"
 )
 
 const recheck = 500 * time.Millisecond
@@ -86,62 +87,76 @@ func (g *msgmanGateway) dial(ctx context.Context, h http.Header) (*websocket.Con
 	return conn, nil
 }
 
+// deskLife는 키 전용 연결 하나의 수명이다. 요청을 받은 때부터 승인과 중계를 합쳐 센다.
+const deskLife = 60 * time.Second
+
 // desk는 8444의 키 전용 연결이다. 브라우저 세션과 기기 인증서는 여기서 받지 않는다.
-func (g *msgmanGateway) desk(life context.Context, db *pgxpool.Pool, w http.ResponseWriter, r *http.Request) {
+// 업그레이드와 닫기는 hub가 맡는다. 키는 승인할 때 헤더에서 지우고 hub의 사실에는 아무 신원도 넣지 않는다.
+func (g *msgmanGateway) desk(hub *async.Hub, life context.Context, db *pgxpool.Pool, w http.ResponseWriter, r *http.Request) {
+	deadline := time.Now().Add(deskLife)
 	w.Header().Set("Cache-Control", "no-store")
 	if r.TLS == nil || len(r.TLS.PeerCertificates) > 0 || r.Method != "GET" || r.ProtoMajor != 1 || r.ProtoMinor != 1 || r.URL.RequestURI() != "/ws" || !proxyWebSocket(r.Header) || len(r.Header.Values("Origin")) > 0 || len(r.Header.Values("Cookie")) > 0 || r.ContentLength != 0 || len(r.TransferEncoding) > 0 {
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
-	key, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-	hash, valid := apikey.Hash(key)
-	ok = ok && len(r.Header.Values("Authorization")) == 1
-	r.Header.Del("Authorization")
-	if !ok || !valid {
-		w.WriteHeader(http.StatusUnauthorized)
-		return
+	var a credential
+	var instance string
+	var inner *websocket.Conn
+	leave := func() {}
+	// 승인한 뒤 업그레이드에 실패하면 중계 함수가 불리지 않는다. 자리와 안쪽 연결은 여기서 놓는다.
+	defer func() {
+		if inner != nil {
+			inner.CloseNow()
+		}
+		leave()
+	}()
+	authorize := func(req *http.Request, _ map[string]any) error {
+		key, ok := strings.CutPrefix(req.Header.Get("Authorization"), "Bearer ")
+		r.Header.Del("Authorization")
+		req.Header.Del("Authorization")
+		hash, valid := apikey.Hash(key)
+		if !ok || !valid {
+			return &async.Refusal{Status: 401, Code: "unauthorized"}
+		}
+		a = credential{hash: hash}
+		// hub가 정한 승인 시한이 더 짧으면 그것이 먼저 끝난다.
+		ctx, cancel := context.WithDeadline(req.Context(), deadline)
+		defer cancel()
+		stop := context.AfterFunc(life, cancel)
+		defer stop()
+		unavailable := &async.Refusal{Status: 503, Code: "unavailable"}
+		id, err := a.initial(ctx, db)
+		if err != nil {
+			return unavailable
+		}
+		if id == "" || a.principal == "" {
+			return &async.Refusal{Status: 401, Code: "unauthorized"}
+		}
+		if g == nil {
+			return unavailable
+		}
+		d := opened.Load()
+		if d == nil || !d.waits.enter(id) {
+			return &async.Refusal{Status: 429, Code: "rate_limit_exceeded"}
+		}
+		instance, leave = id, func() { d.waits.leave(id) }
+		h := http.Header{}
+		for name, value := range map[string]string{"Instance": id, "Principal": a.principal, "Revision": a.revision} {
+			h.Set("X-Tongmun-"+name, base64.RawURLEncoding.EncodeToString([]byte(value)))
+		}
+		conn, err := g.dial(ctx, h)
+		if err != nil {
+			return unavailable
+		}
+		inner = conn
+		return nil
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
-	defer cancel()
-	stop := context.AfterFunc(life, cancel)
-	defer stop()
-	a := credential{hash: hash}
-	instance, err := a.initial(ctx, db)
-	if err != nil {
-		w.WriteHeader(503)
-		return
-	}
-	if instance == "" || a.principal == "" {
-		w.WriteHeader(401)
-		return
-	}
-	if g == nil {
-		w.WriteHeader(503)
-		return
-	}
-	d := opened.Load()
-	if d == nil || !d.waits.enter(instance) {
-		w.WriteHeader(429)
-		return
-	}
-	defer d.waits.leave(instance)
-	h := http.Header{}
-	for name, value := range map[string]string{"Instance": instance, "Principal": a.principal, "Revision": a.revision} {
-		h.Set("X-Tongmun-"+name, base64.RawURLEncoding.EncodeToString([]byte(value)))
-	}
-	inner, err := g.dial(ctx, h)
-	if err != nil {
-		w.WriteHeader(503)
-		return
-	}
-	defer inner.CloseNow()
-	outer, err := websocket.Accept(w, r, nil)
-	if err != nil {
-		return
-	}
-	defer outer.CloseNow()
-	outer.SetReadLimit(maxSize)
-	_ = bridge(ctx, db, a, instance, outer, inner)
+	// 중계의 맥락은 hub의 것이다. 승인의 맥락이 끝나도 이어지고, 남은 수명과 hub의 종료가 끝낸다.
+	hub.ServeBearerRelay(w, r, maxSize, authorize, func(ctx context.Context, _ async.Client, outer *websocket.Conn) error {
+		ctx, cancel := context.WithDeadline(ctx, deadline)
+		defer cancel()
+		return bridge(ctx, db, a, instance, outer, inner)
+	})
 }
 
 // bridge는 본문을 해석하지 않는다. 양방향을 각각 한 메시지씩 전달하며 대기열을 두지 않는다.

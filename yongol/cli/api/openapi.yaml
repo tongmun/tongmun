@@ -10,6 +10,16 @@ info:
 
     메시지 작업은 모두 Authorization: Bearer tmk1_<난수 32바이트의 무패딩 base64url 43자 또는 소문자 16진수 64자>를 요구한다.
     키가 없거나, 끊겼거나, 만료됐거나, 키의 소유자가 막혔으면 401이다. 키는 본문을 읽기 전에 broker가 승인 목록과 대조한다.
+# 용골 OnHTTP에서 받는 고정 경로. 관측 전용이며 실제 인증·인가와 서비스 등록은 통문이 수행한다.
+x-yongol-observe:
+  - {method: GET,  path: /,                    kind: http, auth: session}
+  - {method: GET,  path: /front,               kind: http, auth: session}
+  - {method: GET,  path: /front/,              kind: http, auth: session}
+  - {method: GET,  path: /api/front/home,      kind: http, auth: session}
+  - {method: GET,  path: /api/tongmun/login,   kind: http, auth: public}
+  - {method: POST, path: /api/tongmun/session, kind: http, auth: bearer}
+  - {method: POST, path: /api/tongmun/logout,  kind: http, auth: session}
+  - {method: GET,  path: /ws,                  kind: wss,  auth: bearer}
 security:
   - bearerAuth: []
 tags:
