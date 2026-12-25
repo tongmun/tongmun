@@ -2,9 +2,19 @@
 
 `tongctl init`이 신뢰 설정과 필수 서비스 준비 후 실행한다. 설치 묶음의 `service-account.json`과 `job.json`은 각각 단일 자원이다. CLI가 실행마다 Job 이름에 접미사를 붙인다. 전용 서비스 계정에는 Kubernetes API 토큰을 마운트하지 않는다. Job은 90초 내에 성공해야 하며 자동 재시도하지 않는다.
 
-## 성공 조건
+## 첫 설치 전용 사전 점검
 
-1. GateMan의 내부 HTTPS 주소 `gateman-tongmun.gateman.svc:8444`로 TLS 1.3 상호 인증을 수행한다. HTTP Host는 `jw.tongmun.com`이다. 로그인 HTML은 200과 `web-login` 표식을, 사용자 세션이 없는 FrontMan 홈과 TRMan 카탈로그는 각각 401을 반환해야 한다. 리디렉션은 따라가지 않는다.
+`init-v2` 묶음은 용골 생성물의 `backend`에서 기존 `check`를 빌드할 때 `-ldflags="-X verify-bootstrap/pkg/verify.mode=preflight"`로 점검 단계를 고정한다. 실행 인자나 환경변수로는 변경할 수 없다. 아래 조건을 모두 확인한 경우에만 종료 코드 0을 반환한다.
+
+1. GateMan을 통한 로그인 경로에서 HTTP 503과 JSON `{"code":"service_unavailable","error":"로그인이 설정되지 않았습니다"}`를 확인한다. Google 로그인 설정 전의 계약만 허용하며 범용 장애 응답은 실패다.
+2. 사용자 세션이 없는 FrontMan 홈과 TRMan 카탈로그 요청은 각각 401이어야 한다. 이는 통문 입구의 차단 확인이며 실제 서비스 화면에 접근했다는 증거는 아니다.
+3. MsgMan에서 새 무작위 번호로 `action: preflight`인 지정 요청을 보낸다. 같은 요청을 참조한 감사맨의 `{"synthetic":false,"status":"preflight","message":"요청 번호"}` 응답을 확인하고 인수한다. 감사맨은 이 단계에서 등록과 상태·비상 저장소 쓰기를 점검한다.
+
+사전 점검에 성공하면 표준 오류에 `preflight 통과, 실감사 미확인`을 남기고 표준 출력은 `{"verified":false}`로 유지한다. 관리자 로그인이나 승인된 서비스 접근, 센서·원장의 실제 가동은 여전히 미확인이다. 최초 점검과 실측판의 응답은 서로 호환되지 않는다.
+
+## 기본 실측판의 성공 조건
+
+1. GateMan의 내부 HTTPS 주소 `gateman-tongmun.gateman.svc:8444`로 TLS 1.3 상호 인증을 수행한다. HTTP Host는 `jw.tongmun.com`이다. 로그인 HTML은 2 MiB 이하이고 200과 `web-login` 표식을, 사용자 세션이 없는 FrontMan 홈과 TRMan 카탈로그는 각각 401을 반환해야 한다. 리디렉션은 따라가지 않는다.
 2. 별도 인증서로 MsgMan의 `wss://msgman.msgman.svc:8443/ws`에 등록한다. 검증 계정 `verify-bootstrap`은 `audit.observed` 발행과 `audit.incident` 구독에 대한 유효한 사전 승인이 필요하다. Job은 등록을 승인하거나 연장하지 않는다.
 3. 매번 새 128비트 요청 번호로 AuditMan에 지정 명령을 발행한다. 20초 안에 같은 번호에 대한 AuditMan의 실측 준비 보고를 받고 인수 확인까지 마쳐야 한다. 이전 요청에 대한 유효한 전용 회신은 인수하고 계속 기다린다. 다른 발행자, 일반 보고, 합성 자료, 누락·중복 필드, 인수 오류는 실패다.
 

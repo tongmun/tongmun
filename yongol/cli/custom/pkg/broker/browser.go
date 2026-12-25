@@ -21,6 +21,7 @@ import (
 
 	"tongmun/internal/tangdown/cli/services/policy"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/tangine/tangauth/go/pkg/auth"
 	tm "github.com/tangine/tangine/go/pkg/tangine"
@@ -35,26 +36,27 @@ var serviceName = regexp.MustCompile("^[a-z][a-z0-9-]{0,62}$")
 var badServices = errors.New("TONGMUN_SERVICES의 등록 정보와 로그인 설정을 확인하세요")
 
 type webService struct {
-	Name      string   `json:"name"`
-	Title     string   `json:"title"`
-	Group     string   `json:"group"`
-	Origin    string   `json:"origin"`
-	Emails    []string `json:"emails"`
-	WS        bool     `json:"ws"`
-	Subscribe []string `json:"subscribe"`
+	Web       *webRelease `json:"web,omitempty"`
+	Name      string      `json:"name"`
+	Title     string      `json:"title"`
+	Group     string      `json:"group"`
+	Origin    string      `json:"origin"`
+	Emails    []string    `json:"emails"`
+	WS        bool        `json:"ws"`
+	Subscribe []string    `json:"subscribe"`
 	target    *url.URL
 }
 
 type browser struct {
-	roles *roleGate
-	host  string
-	apps  map[string]webService
-	order []string
+	observer *pgxpool.Pool
+	roles    *roleGate
+	host     string
+	apps     map[string]webService
+	order    []string
 
 	db       *pgxpool.Pool
 	mu       sync.Mutex
 	sessions map[string]*webSession
-	spent    map[string]time.Time
 }
 
 type webSession struct {
@@ -72,14 +74,17 @@ func browserConfig(raw, redirect string) (*browser, error) {
 	if err != nil || site.Scheme != "https" || site.Host == "" || site.User != nil || site.RawQuery != "" || site.Fragment != "" || site.Path != "/v1/login" {
 		return nil, badServices
 	}
-	b := &browser{host: site.Host, apps: map[string]webService{}, sessions: map[string]*webSession{}, spent: map[string]time.Time{}}
+	b := &browser{host: site.Host, apps: map[string]webService{}, sessions: map[string]*webSession{}}
 	var fields []map[string]json.RawMessage
 	if !utf8.ValidString(raw) || json.Unmarshal([]byte(raw), &fields) != nil {
 		return nil, badServices
 	}
 	for _, obj := range fields {
+		if string(obj["web"]) == "null" {
+			return nil, badServices
+		}
 		for k := range obj {
-			if !slices.Contains([]string{"name", "title", "origin", "emails", "group", "ws", "subscribe"}, k) {
+			if !slices.Contains([]string{"name", "title", "origin", "emails", "group", "ws", "subscribe", "web"}, k) {
 				return nil, badServices
 			}
 		}
@@ -113,6 +118,9 @@ func browserConfig(raw, redirect string) (*browser, error) {
 			return nil, badServices
 		}
 		app.target = target
+		if !app.validBinding() {
+			return nil, badServices
+		}
 		b.apps[app.Name] = app
 		b.order = append(b.order, app.Name)
 	}
@@ -151,12 +159,19 @@ func (a webService) permits(email string, ws bool) bool {
 	return holds(c, policy.CheckingSeobiseuHeoyong)
 }
 
-func (b *browser) listing(email string) string {
+func (b *browser) listing(ctx context.Context, email string) string {
 	out := make([]map[string]any, 0, len(b.order))
 	for _, name := range b.order {
 		a := b.apps[name]
 		if name != "front" && a.permits(email, false) {
 			item := map[string]any{"name": name, "title": a.Title, "group": a.Group}
+			if a.Web != nil {
+				token := b.binding(ctx, a, false)
+				if token == "" {
+					continue
+				}
+				item["webToken"] = token
+			}
 			if a.Group == "MAN" && len(a.Subscribe) > 0 {
 				item["subscribe"] = a.Subscribe
 			}
@@ -190,18 +205,6 @@ func webIdentity(r *http.Request) (string, string, string, time.Time) {
 		return "", "", "", none
 	}
 	return id, email, jti, time.Unix(exp, 0)
-}
-
-func (b *browser) active(ctx context.Context, id, email string) (bool, error) {
-	if !ownerAllowed(email) {
-		return false, nil
-	}
-	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
-	var ok bool
-	err := b.db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM tongmun.users u JOIN tongmun.user_mfa m ON m.user_id=u.id
- WHERE u.id=$1 AND u.email=$2 AND m.confirmed_at IS NOT NULL)`, id, email).Scan(&ok)
-	return ok, err
 }
 
 func browserKey(r *http.Request) string {
@@ -238,62 +241,113 @@ func setWebCookie(w http.ResponseWriter, value string, age int) {
 	http.SetCookie(w, &http.Cookie{Name: webCookie, Value: value, Path: "/", Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode, MaxAge: age})
 }
 
+const webLifetime = 30 * 24 * time.Hour
+
+// 해지 행도 만료까지 남겨 쿠키를 지워도 같은 jti를 다시 교환하지 못하게 한다.
+const revokeWeb = `UPDATE tongmun.web_sessions SET revoked_at=clock_timestamp()
+ WHERE cookie_hash=$1 AND revoked_at IS NULL`
+
+func (b *browser) logout(ctx context.Context, key string) error {
+	if key == "" {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	if _, err := b.db.Exec(ctx, revokeWeb, key); err != nil {
+		return err
+	}
+	b.end(key, context.Canceled)
+	return nil
+}
+
 func (b *browser) exchange(w http.ResponseWriter, r *http.Request) {
 	id, email, jti, until := webIdentity(r)
-	if id == "" {
-		w.WriteHeader(401)
-		return
-	}
-	active, err := b.active(r.Context(), id, email)
-	if err != nil {
-		w.WriteHeader(503)
-		return
-	}
-	if !active {
+	if id == "" || !ownerAllowed(email) || !until.After(time.Now()) || time.Until(until) > 15*time.Minute {
 		w.WriteHeader(401)
 		return
 	}
 	previous := browserKey(r)
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	now := time.Now()
-	if _, used := b.spent[jti]; used || !until.After(now) {
+	raw := rand.Text()
+	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+	defer cancel()
+	err := transact(ctx, b.db, func(tx pgx.Tx) error {
+		// MFA·계정의 현재 세대보다 앞서 발급된 액세스 토큰도 제외한다.
+		cmd, err := tx.Exec(ctx, `INSERT INTO tongmun.web_sessions
+ (cookie_hash,jti_hash,role_id,user_id,email_hash,enabled_since,mfa_at,expires_at)
+ SELECT $1,$2,$3,u.id,$4,u.web_enabled_since,m.confirmed_at,now()+interval '720 hours'
+ FROM tongmun.users u JOIN tongmun.user_mfa m ON u.id=m.user_id
+ WHERE u.id=$5 AND u.email=$6 AND $7::timestamptz>clock_timestamp()
+ AND date_trunc('second',u.web_enabled_since)<=$7::timestamptz-interval '15 minutes'
+ AND date_trunc('second',m.confirmed_at)<=$7::timestamptz-interval '15 minutes'
+ ON CONFLICT (jti_hash) DO NOTHING`, digest([]byte(raw)), digest([]byte(jti)), rand.Text(), digest([]byte(email)), id, email, until)
+		if err != nil {
+			return err
+		}
+		if cmd.RowsAffected() != 1 {
+			return pgx.ErrNoRows
+		}
+		if previous != "" {
+			if _, err := tx.Exec(ctx, revokeWeb, previous); err != nil {
+				return err
+			}
+		}
+		_, err = tx.Exec(ctx, "DELETE FROM tongmun.web_sessions WHERE expires_at<=now()")
+		return err
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
 		w.WriteHeader(401)
 		return
 	}
-	b.endLocked(previous, context.Canceled)
-	raw := rand.Text()
-	key := digest([]byte(raw))
-	life, cancel := context.WithCancelCause(context.Background())
-	b.sessions[key] = &webSession{roleID: rand.Text(), id: id, email: email, life: life, cancel: cancel}
-	b.spent[jti] = until
-	time.AfterFunc(time.Until(until), func() {
-		b.end(key, context.DeadlineExceeded)
-		b.mu.Lock()
-		delete(b.spent, jti)
-		b.mu.Unlock()
-	})
-	setWebCookie(w, raw, max(1, int(until.Sub(now)/time.Second)))
+	if err != nil {
+		w.WriteHeader(503)
+		return
+	}
+	b.end(previous, context.Canceled)
+	setWebCookie(w, raw, int(webLifetime/time.Second))
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (b *browser) identify(r *http.Request) (*webSession, error) {
-	key := browserKey(r)
-	b.mu.Lock()
-	user := b.sessions[key]
-	b.mu.Unlock()
-	if user == nil {
+// PostgreSQL이 유일한 세션 근거다. 메모리는 이 파드의 진행 중인 연결을 취소할 때만 쓴다.
+func (b *browser) lookup(ctx context.Context, key string) (*webSession, error) {
+	if key == "" {
 		return nil, nil
 	}
-	active, err := b.active(r.Context(), user.id, user.email)
-	if err != nil {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	var row webSession
+	var remaining int64
+	err := b.db.QueryRow(ctx, `SELECT s.role_id,u.id,u.email,
+ (EXTRACT(EPOCH FROM (LEAST(s.expires_at,s.issued_at+interval '720 hours')-clock_timestamp()))*1000000)::bigint
+ FROM tongmun.web_sessions s JOIN tongmun.users u ON u.id=s.user_id
+ JOIN tongmun.user_mfa m ON m.user_id=u.id
+ WHERE s.cookie_hash=$1 AND s.revoked_at IS NULL AND s.expires_at>clock_timestamp()
+ AND s.enabled_since=u.web_enabled_since AND s.mfa_at=m.confirmed_at
+ AND s.email_hash=encode(sha256(convert_to(u.email,'UTF8')),'hex')`, key).
+		Scan(&row.roleID, &row.id, &row.email, &remaining)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return nil, err
 	}
-	if !active || user.life.Err() != nil {
+	if err != nil || remaining <= 0 || !ownerAllowed(row.email) {
 		b.end(key, context.Canceled)
 		return nil, nil
 	}
-	return user, nil
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if user := b.sessions[key]; user != nil {
+		if user.life.Err() != nil || user.roleID != row.roleID {
+			return nil, nil
+		}
+		return user, nil
+	}
+	row.life, row.cancel = context.WithCancelCause(context.Background())
+	timer := time.AfterFunc(time.Duration(remaining)*time.Microsecond, func() { b.end(key, context.DeadlineExceeded) })
+	context.AfterFunc(row.life, func() { timer.Stop() })
+	b.sessions[key] = &row
+	return &row, nil
+}
+
+func (b *browser) identify(r *http.Request) (*webSession, error) {
+	return b.lookup(r.Context(), browserKey(r))
 }
 
 func browserSettings() (*browser, error) {

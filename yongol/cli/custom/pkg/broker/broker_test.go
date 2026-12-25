@@ -552,7 +552,7 @@ func TestSetupGatewayLeavesLedgerOut(t *testing.T) {
 		}
 		started.Close()
 		expect(t, one[string](t, db, `SELECT string_agg(tablename, ' ' ORDER BY tablename COLLATE "C") FROM pg_tables WHERE schemaname = 'tongmun'`),
-			"approvals device_approvals files key_requests mfa_backup_codes user_mfa users")
+			"approvals device_approvals files key_requests mfa_backup_codes user_mfa users web_sessions")
 		if !one[bool](t, db, gatewayComplete) {
 			t.Fatal("갖춘 저장소를 덜 갖췄다고 봅니다")
 		}

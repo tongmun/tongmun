@@ -83,6 +83,12 @@ func (s *secured) roleFixture(t *testing.T) {
 			w.WriteHeader(503)
 			return
 		}
+		if decision == "listOnly" {
+			decision = "deny"
+			if q.Action == "CommandSet" {
+				decision = "allow"
+			}
+		}
 
 		w.Header().Set("Content-Type", "application/json")
 		if q.ID != r.Header.Get(traceHeader) || len(q.ID) != 32 || q.ID == strings.Repeat("a", 32) {

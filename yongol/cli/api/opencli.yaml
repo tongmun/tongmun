@@ -1,5 +1,5 @@
 opencliVersion: 1.0.0-alpha.16
-info: {title: "tongmun", version: "0.2.1", binary: "tongmun", summary: "토문 사이의 업무 메시지를 중개하고 공통 계약을 다룬다."}
+info: {title: "tongmun", version: "0.0.1", binary: "tongmun", summary: "토문 사이의 업무 메시지를 중개하고 공통 계약을 다룬다."}
 commands:
   "tongmun check":
     kind: action

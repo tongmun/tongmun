@@ -45,7 +45,7 @@ func TestGateway(t *testing.T) {
 				}
 				return &http.Response{StatusCode: status, Header: http.Header{"Content-Type": []string{typ}}, Body: io.NopCloser(strings.NewReader(body))}, nil
 			})}
-			err := checkGateway(context.Background(), cl)
+			err := checkGateway(context.Background(), cl, false)
 			if (err == nil) != (fail == "") || err == nil && calls != 3 || err != nil && strings.Contains(err.Error(), "internal-error") {
 				t.Fatal(err)
 			}
@@ -54,13 +54,18 @@ func TestGateway(t *testing.T) {
 }
 
 type simulated struct {
+	preflight       bool
 	t               *testing.T
 	fail, id        string
 	received, acked int
 }
 
 func (s *simulated) Publish(_ context.Context, m sdk.Message) error {
-	if m.Recipient == nil || *m.Recipient != auditor || m.Topic != observed || m.Subject != auditor || m.Kind != "command" || len(m.ID) != 32 || m.OccurredAt.IsZero() || m.ReplyTo != nil || string(m.Payload) != `{"synthetic":false,"source":"runtime","service":"auditman","action":"heartbeat"}` {
+	action := "heartbeat"
+	if s.preflight {
+		action = "preflight"
+	}
+	if m.Recipient == nil || *m.Recipient != auditor || m.Topic != observed || m.Subject != auditor || m.Kind != "command" || len(m.ID) != 32 || m.OccurredAt.IsZero() || m.ReplyTo != nil || string(m.Payload) != `{"synthetic":false,"source":"runtime","service":"auditman","action":"`+action+`"}` {
 		s.t.Fatal("request")
 	}
 	s.id = m.ID
@@ -82,6 +87,9 @@ func (s *simulated) Receive(context.Context) (sdk.Message, error) {
 		return sdk.Message{}, errors.New("stale")
 	}
 	m := sdk.Message{Publisher: auditor, Kind: "report", Topic: incident, Subject: auditor, ReplyTo: &sdk.MessageRef{Publisher: instance, ID: id}, Payload: []byte(`{"synthetic":false,"status":"ready","roleman_manage_page_200":true,"roleman_read_state_200":true,"message":"` + id + `"}`)}
+	if s.preflight != (s.fail == "wrong-mode") {
+		m.Payload = []byte(`{"synthetic":false,"status":"preflight","message":"` + id + `"}`)
+	}
 	switch s.fail {
 	case "publisher":
 		m.Publisher = "other"
@@ -127,10 +135,10 @@ func (s *simulated) Ack(context.Context, sdk.Message) error {
 }
 func TestAudit(t *testing.T) {
 	seen := map[string]bool{}
-	for _, fail := range []string{"", "retry", "old", "publish", "receive", "publisher", "kind", "subject", "topic", "missing", "origin", "recipient", "correlation", "synthetic", "duplicate", "extra", "status", "omitted", "legacy", "page", "state", "ack"} {
+	for _, fail := range []string{"", "retry", "old", "publish", "receive", "publisher", "kind", "subject", "topic", "missing", "origin", "recipient", "correlation", "synthetic", "duplicate", "extra", "status", "omitted", "legacy", "page", "state", "ack", "wrong-mode"} {
 		t.Run("case-"+fail, func(t *testing.T) {
 			s := &simulated{t: t, fail: fail}
-			err := checkAudit(context.Background(), s)
+			err := checkAudit(context.Background(), s, false)
 			if seen[s.id] {
 				t.Fatal("reused ID")
 			}
@@ -140,5 +148,45 @@ func TestAudit(t *testing.T) {
 				t.Fatal(err, s.acked)
 			}
 		})
+	}
+}
+
+func TestPreflight(t *testing.T) {
+	for _, fail := range []string{"", "wrong-mode", "old", "retry", "publisher", "recipient", "correlation", "synthetic", "duplicate", "extra", "omitted", "ack", "receive", "publish"} {
+		t.Run("case-"+fail, func(t *testing.T) {
+			s := &simulated{t: t, fail: fail, preflight: true}
+			err := checkAudit(context.Background(), s, true)
+			if (err == nil) != (fail == "" || fail == "retry") {
+				t.Fatal("사전 점검 결과", err)
+			}
+			if fail == "wrong-mode" && s.acked != 0 {
+				t.Fatal("실측 회신 사용")
+			}
+		})
+	}
+}
+
+func TestPreflightLogin(t *testing.T) {
+	const disabled = `{"code":"service_unavailable","error":"로그인이 설정되지 않았습니다"}`
+	for _, test := range []struct {
+		status      int
+		media, body string
+		early, live bool
+	}{
+		{503, "application/json", disabled, true, false},
+		{503, "application/json", strings.Replace(disabled, "설정", "기타", 1), false, false},
+		{503, "application/json", strings.Replace(disabled, "service_unavailable", "unknown", 1), false, false},
+		{503, "application/json", disabled + disabled, false, false},
+		{503, "text/html", disabled, false, false},
+		{200, "application/json", disabled, false, false},
+		{200, "text/html", strings.Repeat("x", 1536<<10) + "web-login", false, true},
+		{200, "text/html", strings.Repeat("x", 2<<20) + "web-login", false, false},
+	} {
+		for _, pre := range []bool{true, false} {
+			resp := &http.Response{StatusCode: test.status, Header: http.Header{"Content-Type": []string{test.media}}, Body: io.NopCloser(strings.NewReader(test.body))}
+			if normal("/api/tongmun/login", resp, pre) != (pre && test.early || !pre && test.live) {
+				t.Fatal("로그인 응답 계약 위반", test.status, pre)
+			}
+		}
 	}
 }

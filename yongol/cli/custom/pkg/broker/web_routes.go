@@ -4,15 +4,34 @@ import (
 	"context"
 	"net/http"
 	"net/url"
-
+	"os"
 	"strings"
 	"time"
 )
 
 // /v1은 설치된 tongctl과 로그인 콜백이 사용한다. 브라우저 쿠키는 API 키가 아니다.
 func (b *browser) wrap(next http.Handler) http.Handler {
+	ordinary := make(chan struct{}, 32)
+	reserved := make(chan struct{}, 4)
+	// 단일 Google 허용 계정만 소유자로 식별할 수 있다. 복수 계정은 자동 승격하지 않는다.
+	owner := strings.TrimSpace(os.Getenv("TONGMUN_OIDC_ALLOWED_EMAILS"))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := r.URL.Path
+		ws := strings.HasPrefix(p, "/ws/")
+		overflow := false
+		if !ws && p != "/health" {
+			select {
+			case ordinary <- struct{}{}:
+				defer func() { <-ordinary }()
+			default:
+				overflow = true
+			}
+		}
+		if overflow && (p == "/v1" || strings.HasPrefix(p, "/v1/") || strings.HasPrefix(p, "/api/tongmun/") || browserKey(r) == "") {
+			w.Header().Set("Cache-Control", "no-store")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
 		if p == "/health" || p == "/v1" || strings.HasPrefix(p, "/v1/") {
 			next.ServeHTTP(w, r)
 			return
@@ -23,7 +42,6 @@ func (b *browser) wrap(next http.Handler) http.Handler {
 			w.WriteHeader(400)
 			return
 		}
-		ws := strings.HasPrefix(p, "/ws/")
 		if !browserOrigin(r, ws) {
 			w.WriteHeader(403)
 			return
@@ -37,6 +55,14 @@ func (b *browser) wrap(next http.Handler) http.Handler {
 			return
 		}
 		name, web := serviceRoute(p)
+		if prefix := "/api/" + name + "/commands"; name != "" && (p == prefix || strings.HasPrefix(p, prefix+"/")) {
+			if overflow {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			b.commands(w, r, name, prefix)
+			return
+		}
 		if name == "" {
 			w.WriteHeader(404)
 			return
@@ -61,6 +87,14 @@ func (b *browser) wrap(next http.Handler) http.Handler {
 		app, exists := b.apps[name]
 		if !exists {
 			w.WriteHeader(404)
+			return
+		}
+		var binding string
+		if app.Web != nil {
+			binding = b.binding(r.Context(), app, false)
+		}
+		if app.Web != nil && binding == "" {
+			w.WriteHeader(403)
 			return
 		}
 		if !app.permits(user.email, ws && !socket) {
@@ -102,12 +136,29 @@ func (b *browser) wrap(next http.Handler) http.Handler {
 			w.WriteHeader(401)
 			return
 		}
+		if app.Web != nil && b.binding(ctx, app, false) != binding {
+			w.WriteHeader(403)
+			return
+		}
+		if overflow {
+			if user.email != owner || ctx.Err() != nil {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			select {
+			case reserved <- struct{}{}:
+				defer func() { <-reserved }()
+			default:
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+		}
 		if ws {
 			go b.monitor(ctx, browserKey(r), user, cancel, q)
 		}
 		listing := ""
 		if name == "front" {
-			listing = b.listing(user.email)
+			listing = b.listing(ctx, user.email)
 		}
 		proxyService(w, r.WithContext(context.WithValue(ctx, proxyTrace{}, q.lease.trace)), app.target, user.email, listing, ws)
 	})
@@ -174,7 +225,10 @@ func (b *browser) ownAPI(w http.ResponseWriter, r *http.Request, next http.Handl
 			w.WriteHeader(405)
 			return
 		}
-		b.end(browserKey(r), context.Canceled)
+		if err := b.logout(r.Context(), browserKey(r)); err != nil {
+			w.WriteHeader(503)
+			return
+		}
 		setWebCookie(w, "", -1)
 		http.Redirect(w, r, webLogin, http.StatusSeeOther)
 	default:
@@ -196,22 +250,16 @@ func (b *browser) monitor(ctx context.Context, key string, user *webSession, can
 		case <-ctx.Done():
 			return
 		case <-tick.C:
-			active, err := b.active(ctx, user.id, user.email)
+			current, err := b.lookup(ctx, key)
 			if err != nil {
 				cancel(err)
 				return
 			}
-			if active && !b.roles.current(ctx, q.lease, q) {
+			if current != user || !b.roles.current(ctx, q.lease, q) {
 				cancel(context.Canceled)
 				return
 			}
 			expiry.Reset(time.Until(q.lease.until))
-			if !active {
-				if ctx.Err() == nil {
-					b.end(key, context.Canceled)
-				}
-				return
-			}
 		}
 	}
 }

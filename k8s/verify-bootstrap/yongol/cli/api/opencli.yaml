@@ -1,5 +1,5 @@
 opencliVersion: 1.0.0-alpha.16
-info: {title: "verify-bootstrap", version: "0.1.0", binary: "verify-bootstrap", summary: "비공개 설치 확인"}
+info: {title: "verify-bootstrap", version: "0.0.1", binary: "verify-bootstrap", summary: "비공개 설치 확인"}
 commands:
   "verify-bootstrap check":
     kind: action

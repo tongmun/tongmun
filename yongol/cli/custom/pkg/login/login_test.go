@@ -51,6 +51,17 @@ func TestPrepareKeepsPartialSettings(t *testing.T) {
 	}
 }
 
+func TestPrivateBootstrap(t *testing.T) {
+	clearSettings(t)
+	bootstrapMode = "private"
+	defer func() { bootstrapMode = "" }()
+	t.Setenv(emailsEnv, "owner@example.org")
+	t.Setenv(redirectEnv, "https://jw.tongmun.com/v1/login")
+	if err := Prepare(nil, nil); err != nil || isOpen() || !closed.Load() || os.Getenv(redirectEnv) != "https://jw.tongmun.com/v1/login" {
+		t.Fatal("초기 설치는 로그인 없이 내부 프록시만 준비해야 합니다")
+	}
+}
+
 func TestOpenNeedsAllowedEmail(t *testing.T) {
 	clearSettings(t)
 	for list, want := range map[string]bool{"": false, " , ": false, "a@example.com, B@example.com": true} {
@@ -127,7 +138,13 @@ func TestPagePolicy(t *testing.T) {
 	if strings.Count(page, "<script") != 1 || strings.Count(page, "<style") != 1 || strings.Contains(page, "innerHTML") || strings.Contains(page, " style=") {
 		t.Error("화면에 정책이 막는 것이나 HTML을 그대로 넣는 곳이 있다")
 	}
-	for _, want := range []string{"default-src 'none'", "frame-ancestors 'none'", "form-action 'none'"} {
+	if !strings.Contains(page, `<link rel="icon" type="image/png" sizes="876x876" href="data:image/png;base64,iVBORw0KGgo`) {
+		t.Error("파비콘이 페이지에 포함되지 않았다")
+	}
+	if strings.Count(page, "data:image/png;base64,iVBORw0KGgo") != 2 || strings.Contains(page, "{{TONGMUN_LOGO}}") || strings.Contains(page, "/*QR_SOURCE*/") {
+		t.Error("로고 또는 QR 코드 모듈이 페이지에 포함되지 않았다")
+	}
+	for _, want := range []string{"default-src 'none'", "img-src data:;", "frame-ancestors 'none'", "form-action 'none'"} {
 		if !strings.Contains(pagePolicy, want) {
 			t.Errorf("정책에 %s가 없다", want)
 		}

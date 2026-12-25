@@ -4,7 +4,7 @@ https://github.com/tongmun/tongmun
 
 통문(Tongmun)의 자체 소스와 문서에는 MIT 라이선스가 적용된다. 전문은 LICENSE에 있다.
 
-이 저장소는 외부 모듈을 소스 트리에 포함하지 않는다. 아래는 소스에서
+로그인 화면에는 qrcode-generator 2.0.4 (https://github.com/kazuhikoarase/qrcode-generator)의 출력 도우미를 제외한 사본이 포함된다. 아래는 소스에서
 직접 참조하는 모듈과 생성한 서버의 주요 의존성이다. 각 프로젝트에는
 해당 라이선스가 적용된다.
 
@@ -52,3 +52,26 @@ Go SDK 및 중개 서버
 바이너리를 재배포할 때는 go version -m으로 실제 포함된 모듈과 버전을
 확인하고 Go 런타임과 직간접 의존성이 요구하는 라이선스 및 고지를
 함께 제공한다. 이 목록은 특정 바이너리의 전체 고지를 대신하지 않는다.
+
+qrcode-generator 2.0.4
+MIT License
+
+Copyright (c) 2009 Kazuhiko Arase
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

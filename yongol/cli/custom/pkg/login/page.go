@@ -10,10 +10,21 @@ import (
 )
 
 //go:embed page.html
-var page string
+var templateHTML string
+
+//go:embed qrcode.js
+var qrSource string
+
+//go:embed logo.png
+var logoPNG []byte
+
+var page = strings.NewReplacer(
+	"/*QR_SOURCE*/", qrSource,
+	"{{TONGMUN_LOGO}}", base64.StdEncoding.EncodeToString(logoPNG),
+).Replace(templateHTML)
 
 // 화면의 스크립트와 꾸밈은 이 파일의 것만 돈다. 틀(frame) 안에서는 열리지 않는다.
-var pagePolicy = "default-src 'none'; script-src " + source("script") + "; style-src " + source("style") +
+var pagePolicy = "default-src 'none'; img-src data:; script-src " + source("script") + "; style-src " + source("style") +
 	"; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 
 func source(tag string) string {

@@ -1,5 +1,5 @@
 opencliVersion: 1.0.0-alpha.16
-info: {title: "trust-bootstrap", version: "0.1.0", binary: "trust-bootstrap", summary: "최초 관리자 등록"}
+info: {title: "trust-bootstrap", version: "0.0.1", binary: "trust-bootstrap", summary: "최초 관리자 등록"}
 commands:
   "trust-bootstrap register":
     kind: action

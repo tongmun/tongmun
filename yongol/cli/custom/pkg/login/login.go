@@ -34,10 +34,25 @@ var startEnvs = []string{"TONGMUN_JWT_SECRET", "TONGMUN_MFA_KEY", "TONGMUN_OIDC_
 
 var closed atomic.Bool
 
+// 비공개 초기 설치용 빌드에서만 설정한다. Google 자격을 입력하기 전까지 로그인을 닫는다.
+var bootstrapMode string
+
 // Prepare는 서버를 띄우기 전에 부른다. 로그인 설정이 하나도 없으면 로그인만 닫는다.
 // 생성된 서버는 설정이 비면 시작하지 않으므로, 이때는 아무도 모르는 난수를 채운다.
 // 일부만 있으면 잘못 적은 것이므로 채우지 않는다. 서버가 빠진 이름을 알리고 멈춘다.
 func Prepare(tm.Context, tm.Backing) error {
+	if bootstrapMode == "private" && pageURL(os.Getenv(redirectEnv)) && len(allowed()) == 1 &&
+		!slices.ContainsFunc(startEnvs[:4], func(name string) bool { return os.Getenv(name) != "" }) {
+		closed.Store(true)
+		for _, name := range startEnvs[:4] {
+			raw := make([]byte, 32)
+			rand.Read(raw)
+			if err := os.Setenv(name, hex.EncodeToString(raw)); err != nil {
+				return errors.New("비공개 초기 설정 실패")
+			}
+		}
+		return nil
+	}
 	missing := !slices.ContainsFunc(append([]string{emailsEnv}, startEnvs...), func(name string) bool { return os.Getenv(name) != "" })
 	if !missing {
 		if raw := os.Getenv(redirectEnv); raw != "" && !pageURL(raw) {

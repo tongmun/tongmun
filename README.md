@@ -1,4 +1,4 @@
-# 통문(Tongmun) · v0.2.1
+# 통문(Tongmun) · v0.0.1
 
 [![통문 설치판 v0.0.1](https://img.shields.io/badge/tongctl-v0.0.1-222222)](https://github.com/tongmun/tongctl/releases/tag/v0.0.1)
 
@@ -772,6 +772,18 @@ RoleMan에는 요청 식별자, 위 표의 신원과 작업, 통문에서 확인
 
 외부에서 보낸 `X-Tongmun-Trace-Id`는 신뢰하지 않는다. 용골이 통문 경계에서 생성한 32자리 소문자 16진 추적 ID를 RoleMan의 `request_id`와 중계 대상 서비스의 `X-Tongmun-Trace-Id`에 공통으로 사용한다. WSS 재인가에는 최초 연결 ID를 사용한다. 추적 ID에는 신원·세션·업무 내용을 넣지 않으며 인증에 쓰지 않는다.
 
+## 서비스가 소유하는 읽기 명령
+
+서비스가 `GET /api/{service}/commands`에서 `CommandSet`을 제공한다. 통문은 해당 서비스의 용골 `authz.json`에 기록된 정확한 GET 경로와 작업 ID를 대조한다. 실제 작업은 `/api/{service}/commands/` 아래의 단일 고정 경로만 허용한다. 통문과 tongctl에 서비스별 명령을 추가하지 않는다. GateMan 앞단에는 외부에서 사용할 고정 경로를 별도로 등록한다.
+
+1. tongctl은 기존 프로필의 Bearer 키로 목록을 요청한다. 통문은 키, 소유자, 기기 등록 또는 위임, 서비스별 이메일 허용 범위와 RoleMan의 `route/{service}` 자원에 대한 `CommandSet` 권한을 확인한다.
+2. 통문은 목록에 있는 작업별로 RoleMan 인가를 요청한다. 거부된 작업은 목록에서 제외한다. 서비스 연결 실패, 잘못된 응답, 인가 서버 장애 시 해당 요청은 실패한다.
+3. 실행 요청은 명령 목록과 해당 작업의 권한을 다시 확인한다. 서비스에는 통문이 확인한 `X-Tongmun-Email`과 추적 ID, 명세에 맞는 단일 값 인자만 전달한다. 서비스는 자체 관리자 자격과 대상별 업무 권한을 별도로 확인한다. 쿠키, Origin, 본문을 동반한 명령 요청은 허용하지 않는다.
+
+현재 TRMan과 AuditMan은 `ReadStatus`를 제공한다. 예를 들어 `tongctl commands --service trman`으로 허용된 작업을 보고 `tongctl commands --service trman --operation ReadStatus --args '{"service":"frontman"}'`으로 상태를 조회한다. TRMan의 미등록과 AuditMan의 관측 공백은 각 서비스가 반환한 그대로 해석한다.
+
+명령 목록은 최대 32개, 작업별 필수 인자는 최대 8개다. 응답은 64 KiB 이하의 JSON 객체로 제한하고 선언된 1~32개 출력 필드의 수와 자료형을 검사한다. 지원 형식은 `string`, `integer`, `boolean`, `datetime`, `datetime?`이다. 조회 대상 인자 검증은 통문과 서비스가 맡으며 요청 인자를 RoleMan의 저장소 변경 경로로 해석하지 않는다.
+
 ## 브라우저와 서비스 권한
 
 통문은 용골이 만든 기존 HTTPS 서버(기본 8444)의 `OnHTTP` 훅으로 브라우저도 받는다. `TONGMUN_SERVICES`가 없으면 브라우저 경로는 열리지 않는다. 아래는 합성 값이다. 실제로는 같은 신뢰 경계의 내부 서비스와 허락할 이메일만 등록한다.
@@ -789,7 +801,8 @@ RoleMan에는 요청 식별자, 위 표의 신원과 작업, 통문에서 확인
 - `front`는 필수다. 이름은 소문자로 시작하고 영문 소문자·숫자·하이픈을 63자까지 쓴다. 마지막 하이픈과 `api`, `ws`, `health`, `v1`, `tongmun`은 허용하지 않는다. `origin`은 경로 없는 HTTP(S) 주소다. 루프백과 사설 IP, `서비스.네임스페이스.svc`와 뒤에 `.cluster.local`을 붙인 주소만 등록한다.
 - 통문은 기존 `TONGMUN_OIDC_REDIRECT_URL`의 HTTPS 호스트를 대조한다. 구글 로그인과 2단계 인증을 마친 사용자가 `TONGMUN_OIDC_ALLOWED_EMAILS`에도 있고 해당 서비스의 `emails`에도 있어야 한다. 이메일은 소문자로 적는다. MAN은 토문, APP은 일반 앱, ADM은 관리 화면이다. 한 그룹이나 서비스의 권한은 다른 서비스로 이어지지 않는다.
 - [로그인 화면 업무](yongol/cli/services/login/LoginPage.md)는 `GET /v1/login`에서 쿼리 없는 진입, 기기 확인, OAuth 승인, OAuth 취소를 구분한다. [OpenAPI](yongol/cli/api/openapi.yaml)의 선택 쿼리 11개는 조합별로 허용한다. 잘못된 조합은 400이다. 화면을 반환하는 것과 로그인 완료는 별개다. 승인 코드 검증과 세션 처리는 후속 요청에서 수행한다.
-- 로그인 입구는 `GET /api/tongmun/login`이다. 기존 `/v1/login` 콜백으로 받은 인증 결과를 `POST /api/tongmun/session`에서 한 번만 교환한다. `__Host-tongmun`은 Secure·HttpOnly·SameSite=Lax이고 토큰이 만료될 때까지 최대 15분 유효하다. `POST /api/tongmun/logout`은 세션과 그 연결을 닫고 로그인 화면으로 303 응답한다. 변경 요청과 WS는 같은 출처의 Origin이 필요하다.
+- 로그인 입구는 `GET /api/tongmun/login`이다. Google과 MFA 확인 후 받은 15분 액세스 토큰은 `POST /api/tongmun/session`에서 한 번만 교환한다. `__Host-tongmun`은 Secure·HttpOnly·SameSite=Lax이며 교환 시점부터 최대 30일(720시간) 유효하다. 조회로 만료가 연장되지 않는다. 변경 요청과 WS는 같은 출처의 Origin이 필요하다.
+- 로그인과 콜백의 파비콘은 기존 투명 소나무 PNG를 그대로 쓴다. PhoneMan은 검증한 확인 주소에 `#phoneman` 표시를 붙인다. 모바일 화면에서만 코드 입력을 생략한다. 로그인과 MFA를 거쳐 서버의 대기 요청에서 이름·코드를 대조한 뒤 사용자가 직접 승인하거나 거절한다. 명령줄 연결은 기존 수동 확인 화면을 쓴다.
 - `/`, `/front`, `/front/`는 FrontMan으로, `/{서비스}/…`와 `/api/{서비스}/…`는 해당 서비스로 보낸다. `/api/tongmun/…`의 나머지 경로는 `/v1/…`과 같은 인증·권한 검사를 받는다. 브라우저 세션으로 기존 API 키나 클라이언트 인증서를 대신할 수 없다. 메시지 작업에는 WSS가 필요하다.
 - 프록시는 Host를 유지한다. 외부 쿠키·Authorization·전달자·통문 신원 헤더를 제거하고 `X-Tongmun-Email`을 넣는다. FrontMan에만 허용한 서비스의 `name`, `title`, `group`과 해당 MAN에 지정한 `subscribe`를 담은 배열을 UTF-8 JSON으로 만들어 패딩 없는 base64url `X-Tongmun-Services`로 준다. FrontMan 자신은 목록에서 뺀다.
 - **내부 서비스는 통문에서 온 요청만 받아야 한다.** 직접 접근이 가능하면 신원 헤더를 위조할 수 있다. 네트워크 경계를 별도로 적용해야 한다. 같은 출처의 스크립트는 로그인한 사람이 허용받은 다른 앱에도 요청할 수 있다. 신뢰할 수 없는 스크립트나 사용자 작성 HTML을 이 출처에 올리지 않는다.
@@ -799,6 +812,22 @@ RoleMan에는 요청 식별자, 위 표의 신원과 작업, 통문에서 확인
 위 예시에서 `one@example.org`만 FrontMan의 MAN 탭에서 PushMan을 연다. `GET /pushman/`은 화면, `GET /api/pushman/repos`는 저장소 목록, `PUT /api/pushman/policy`는 저장소 정책 변경 요청이다. 통문은 변경 시 동일한 HTTPS 출처를 확인하고 사용자 신원을 전달한다. 실제 변경 권한과 반출 방침은 PushMan에서 별도로 확인한다. 서비스 목록 등록만으로 GitHub를 연결하거나 반출을 승인하지 않는다.
 
 웹 기능이 준비된 PushMan에만 위 항목을 추가한다. 예시의 `pushman-web`은 통문에서만 닿는 내부 HTTP 서비스다. Git SSH 포트와 구분하고 GateMan에서 허용할 경로·메서드·쿼리를 PushMan 명세와 맞춘다. MAN 전용 웹소켓은 열지 않는다.
+
+### TRMan의 웹 등록 관측
+
+정적 부트스트랩은 기존 등록을 그대로 쓴다. TRMan으로 관리할 MAN은 `TONGMUN_SERVICES`의 해당 항목에 `web` 객체를 추가한다. `version`은 허용한 판이고 `digest`, `openapi_sha256`, `policy_sha256`, `authz_sha256`은 각각 승인 이미지·OpenAPI·정책·용골이 생성한 경로 파일 원본의 `sha256:` 지문이다. 내부 주소는 `http://<name>.<name>.svc:<port>`여야 한다. 원하는 등록 정보만으로 운영자가 정한 경로와 이메일 목록을 바꿀 수 없다.
+
+관측자 전용 Secret의 `ca.crt`와 `pgpass`를 `/run/trman`에 읽기 전용으로 마운트한다. `postgres.postgres.svc:5432`의 `tongmun` 데이터베이스에 `trman_web_tongmun` 역할로 서버 인증서를 검증해 연결한다. 이 역할은 `trman.web_desired` 조회와 `trman.web_receipts`에서 자신의 관측만 조회·기록한다. 마운트가 없으면 동적 항목은 접근과 목록에서 제외한다.
+
+20초마다 최신 세대·기한·지문·서비스·경로·포트와 GateMan·RoleMan 관측을 대조하고 앱의 GET 진입 경로와 승인한 내부 TCP 연결을 확인한다. 이는 앱 업무 성공이나 사용자 인가를 의미하지 않는다. 관측을 DB에 반영한 인스턴스만 해당 세대를 열며 매 요청에 재확인한다. 조회 실패·만료·세대 변경 시 차단한다. FrontMan 위임 목록의 동적 항목에는 대조용 `webToken`을 넣는다. 사용자별 서비스 권한과 RoleMan의 작업별 인가는 별도로 적용한다.
+
+### 브라우저 세션 저장과 전환
+
+모든 HTTPS 인스턴스는 같은 PostgreSQL [웹 세션 표](yongol/dbs/main/web_sessions.sql)를 사용한다. 쿠키와 일회성 토큰 식별자(jti)는 SHA-256 해시만 보관한다. 원문 토큰은 저장하지 않는다. 같은 jti의 동시 교환은 하나만 성공한다. 로그아웃이나 새 쿠키로 교체된 세션도 만료까지 소비 기록을 유지하고, 만료된 행은 다음 정상 교환 때 정리한다.
+
+각 요청은 DB의 만료·해지·계정 활성 시각·이메일·MFA 확인 시각과 현재 허용 목록을 확인하고 RoleMan에 서비스 권한을 묻는다. `POST /api/tongmun/logout`은 공유 DB 해지 성공 후 쿠키를 지우고 303으로 로그인 화면에 보낸다. DB 장애 시 503을 반환한다. 같은 파드의 연결은 즉시 취소하며 다른 파드의 WS는 기존 500ms 주기로 세션과 권한 변경을 확인한다. 이미 전달된 요청은 소급 취소할 수 없다.
+
+기존 DB는 배포 전에 소유자 권한으로 [사용자 표](yongol/dbs/main/users.sql)에 `web_enabled_since TIMESTAMPTZ DEFAULT now()` 열을 추가하고 웹 세션 표를 만든다. 실행 역할에는 새 열 조회와 새 표의 SELECT·INSERT·UPDATE(revoked_at)·DELETE가 필요하다. 비활성화할 때는 활성 시각을 NULL로 지정하고 재활성화할 때는 그 시점의 현재 시각을 지정한다. 이전 세션은 복구되지 않는다. 최초 전환 시 기존 메모리 세션은 재로그인이 필요하다. 이후 같은 DB를 사용하는 파드 교체에서는 유지된다. 이 설정은 웹 전용이며 CLI·기기 승인이나 RoleMan 권한을 부여하지 않는다.
 
 ### 사용자 결정 요청
 

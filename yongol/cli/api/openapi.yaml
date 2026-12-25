@@ -2,7 +2,7 @@
 openapi: 3.1.0
 info:
   title: Tongmun https door
-  version: "0.2.1"
+  version: "0.0.1"
   description: |
     한 번 묻고 끊는 참가자(프론티어, 사람, 한 번 돌고 끝나는 책상토문, 셸 스크립트)가 쓰는 문이다.
     메시지 송수신은 /ws의 WSS 연결을 사용한다. 기존 HTTPS 발행·배달·확인 경로는 인증 후 503으로 종료한다.
@@ -16,6 +16,11 @@ x-yongol-observe:
   - {method: GET,  path: /front,               kind: http, auth: session}
   - {method: GET,  path: /front/,              kind: http, auth: session}
   - {method: GET,  path: /api/front/home,      kind: http, auth: session}
+  - {method: GET,  path: /api/trman/catalog,   kind: http, auth: session}
+  - {method: GET,  path: /api/trman/commands,         kind: http, auth: bearer}
+  - {method: GET,  path: /api/trman/commands/status,  kind: http, auth: bearer}
+  - {method: GET,  path: /api/auditman/commands,      kind: http, auth: bearer}
+  - {method: GET,  path: /api/auditman/commands/status, kind: http, auth: bearer}
   - {method: GET,  path: /api/tongmun/login,   kind: http, auth: public}
   - {method: POST, path: /api/tongmun/session, kind: http, auth: bearer}
   - {method: POST, path: /api/tongmun/logout,  kind: http, auth: session}

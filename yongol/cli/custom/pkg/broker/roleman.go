@@ -27,6 +27,7 @@ import (
 )
 
 type roleGate struct {
+	pins      map[string]string
 	versionMu sync.Mutex
 	versionAt time.Time
 	version   int64
@@ -260,6 +261,10 @@ func (g *roleGate) exchange(req *http.Request) ([]byte, int) {
 
 // 산출물에 등록된 경로만 허용한다. 정적 경로가 템플릿보다 우선하며 모호한 일치는 거절한다.
 func (g *roleGate) operation(name, method, path string) string {
+	return g.matchOperation(name, method, path, true)
+}
+
+func (g *roleGate) matchOperation(name, method, path string, templates bool) string {
 	if g == nil || !filepath.IsAbs(g.routes) || !serviceName.MatchString(name) || name == "frontman" {
 		return ""
 	}
@@ -272,6 +277,9 @@ func (g *roleGate) operation(name, method, path string) string {
 	}
 	defer file.Close()
 	raw, err := io.ReadAll(io.LimitReader(file, (1<<20)+1))
+	if pin := g.pins[name]; pin != "" && "sha256:"+digest(raw) != pin {
+		return ""
+	}
 	var doc struct {
 		Schema     string `json:"schema"`
 		Service    string `json:"service"`
@@ -300,7 +308,7 @@ func (g *roleGate) operation(name, method, path string) string {
 			exact = op.ID
 			continue
 		}
-		if templateMatch(op.Path, path) {
+		if templates && templateMatch(op.Path, path) {
 			matches++
 			template = op.ID
 		}

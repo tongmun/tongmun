@@ -2,7 +2,7 @@ apiVersion: yongol/v1
 kind: Project
 metadata:
   name: trust-bootstrap
-  version: "0.1.0"
+  version: "0.0.1"
   description: 최초 관리자만 등록하는 비공개 설치 작업
 roles: []
 backend:

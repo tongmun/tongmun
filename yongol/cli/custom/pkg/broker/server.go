@@ -155,6 +155,10 @@ func Open(c tm.Context, _ tm.Backing) error {
 			web.roles = roles
 		}
 		life, stop := context.WithCancel(ctx)
+		if web != nil && web.startObserver(life) != nil {
+			stop()
+			return badServices
+		}
 		desk := async.NewHub(nil, nil) // 8444의 키 전용 연결만 맡는다
 		serve.OnHTTP(func(next http.Handler) http.Handler {
 			next = roles.keyAPI(db, next)

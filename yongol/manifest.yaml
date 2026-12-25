@@ -2,7 +2,7 @@ apiVersion: yongol/v1
 kind: Project
 metadata:
   name: "tongmun"
-  version: "0.2.1"
+  version: "0.0.1"
   description: 토문 사이의 업무 메시지를 중개하고 공통 계약을 다룬다.
 roles: []
 backend:
@@ -22,7 +22,7 @@ backend:
       redirect_url_env: TONGMUN_OIDC_REDIRECT_URL
       allowed_emails_env: TONGMUN_OIDC_ALLOWED_EMAILS
     mfa:
-      issuer: Tongmun
+      issuer: 통문
       required_roles: [signed]
       # signed는 역할을 보지 않는다. 검사(MFV-032)가 역할 클레임을 요구해 있는 키를 적었다.
       role_claim: id

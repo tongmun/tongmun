@@ -4,6 +4,7 @@ CREATE TABLE IF NOT EXISTS tongmun.users (
     issuer     TEXT NOT NULL,
     subject    TEXT NOT NULL,
     email      TEXT NOT NULL,
+    web_enabled_since TIMESTAMPTZ DEFAULT now(), -- @nullable
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     UNIQUE (issuer, subject)
 );

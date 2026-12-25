@@ -53,6 +53,21 @@ CREATE TABLE IF NOT EXISTS tongmun.device_approvals (
 `
 
 const loginSchema = `
+ALTER TABLE tongmun.users ADD COLUMN IF NOT EXISTS web_enabled_since TIMESTAMPTZ DEFAULT now();
+-- 웹 로그인 전용. 철회해도 일회성 jti의 소비 기록을 만료까지 유지한다.
+-- @func-managed
+CREATE TABLE IF NOT EXISTS tongmun.web_sessions (
+    cookie_hash TEXT PRIMARY KEY, -- @sensitive
+    jti_hash TEXT NOT NULL UNIQUE, -- @sensitive
+    role_id TEXT NOT NULL UNIQUE,
+    user_id TEXT NOT NULL REFERENCES tongmun.users (id),
+    email_hash TEXT NOT NULL, -- @sensitive
+    enabled_since TIMESTAMPTZ NOT NULL,
+    mfa_at TIMESTAMPTZ NOT NULL,
+    issued_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    expires_at TIMESTAMPTZ NOT NULL CHECK (isfinite(expires_at)),
+    revoked_at TIMESTAMPTZ -- @nullable
+);
 -- 사람의 2단계 인증. 비밀은 암호문만, 복구 코드는 해시만 둔다.
 CREATE TABLE IF NOT EXISTS tongmun.user_mfa (
 	user_id         TEXT PRIMARY KEY REFERENCES tongmun.users (id),
@@ -99,7 +114,9 @@ const (
 	approvalReady = `to_regclass('tongmun.approvals') IS NOT NULL`
 	loginReady    = `to_regclass('tongmun.user_mfa') IS NOT NULL AND to_regclass('tongmun.mfa_backup_codes') IS NOT NULL
    AND to_regclass('tongmun.key_requests') IS NOT NULL AND to_regclass('tongmun.files') IS NOT NULL
-   AND to_regclass('tongmun.users') IS NOT NULL AND to_regclass('tongmun.device_approvals') IS NOT NULL`
+   AND to_regclass('tongmun.users') IS NOT NULL AND to_regclass('tongmun.device_approvals') IS NOT NULL
+   AND to_regclass('tongmun.web_sessions') IS NOT NULL
+   AND EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid=to_regclass('tongmun.users') AND attname='web_enabled_since' AND NOT attisdropped)`
 	approvalColumns = `attrelid = to_regclass('tongmun.approvals') AND attname IN ('owner','file_limit')`
 )
 

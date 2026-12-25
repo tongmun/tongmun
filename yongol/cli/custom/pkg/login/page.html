@@ -4,65 +4,197 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>통문 로그인</title>
+<link rel="icon" type="image/png" sizes="876x876" href="data:image/png;base64,{{TONGMUN_LOGO}}">
 <style>
-body { max-width: 36rem; margin: 2rem auto; padding: 0 1rem; font: 1rem/1.6 system-ui, sans-serif; color: #1a1a1a; background: #fff; }
-[hidden] { display: none !important; }
-input, button, a.go { font: inherit; padding: .5rem .9rem; border: 1px solid #767676; border-radius: .4rem; }
-button, a.go { display: inline-block; background: #f2f2f2; color: inherit; text-decoration: none; cursor: pointer; }
-dt { font-weight: 600; }
-dd { margin: 0 0 .7rem; }
-.value { overflow-wrap: anywhere; unicode-bidi: isolate; }
-#code { font-size: 1.6rem; letter-spacing: .1em; }
-#notice { font-weight: 600; }
+:root {
+  color-scheme: light;
+  --ink:#171717; --text:#454545; --deep:#343434;
+  --line:#ccc; --mist:#f5f5f5; --paper:#fff; --alert:#852111;
+  --s1:4px; --s2:8px; --s3:12px; --s4:16px; --s5:20px; --s6:24px; --s8:32px;
+  --radius:5px; --small:14px; --copy:16px; --title:28px; --control:48px;
+  --mono:ui-monospace,Consolas,"Liberation Mono",monospace;
+}
+* {box-sizing:border-box}
+[hidden],:empty#notice,:empty#copy-note {display:none!important}
+body {
+  margin:0; color:var(--ink); font:400 var(--copy)/1.6 "Apple SD Gothic Neo","Noto Sans KR","Malgun Gothic",system-ui,sans-serif;
+  letter-spacing:-.025em; word-break:keep-all; overflow-wrap:anywhere;
+  background:var(--paper);
+}
+.viewport {min-height:100vh; min-height:100svh; display:grid; place-items:center; padding:var(--s8) var(--s6)}
+main {width:min(100%,360px); min-width:0}
+header {text-align:center; margin-bottom:var(--s8)}
+header img {display:block; width:min(100%,156px); height:auto; margin:0 auto}
+h1,h2,p,ul,dl,dd {margin:0}
+h1 {font:700 26px/1.2 "Batang","AppleMyungjo","Noto Serif CJK SC",serif; letter-spacing:.16em; padding-left:.16em}
+main:has(#ask:not([hidden]) #web-intro:not([hidden])) header img {width:min(100%,292px)}
+main:has(#ask:not([hidden]) #web-intro:not([hidden])) h1 {font-size:36px}
+main:has(#setup:not([hidden]),#codes:not([hidden]),#request:not([hidden])) header {display:flex; justify-content:center; align-items:center; gap:var(--s2); margin-bottom:var(--s4)}
+main:has(#setup:not([hidden]),#codes:not([hidden]),#request:not([hidden])) header img {margin:0; width:76px}
+main:has(#setup:not([hidden]),#codes:not([hidden]),#request:not([hidden])) h1 {font-size:22px}
+h2,p {text-align:center}
+h2 {font-size:var(--title); line-height:1.3; letter-spacing:-.055em; text-wrap:balance}
+p {color:var(--text); margin-top:var(--s2)}
+button,input,summary,a {font:inherit; letter-spacing:inherit}
+button,input {width:100%; min-height:var(--control); border:1px solid transparent; border-radius:var(--radius); padding:var(--s2) var(--s4)}
+input {color:var(--ink); border-color:var(--ink); background:var(--paper); font:500 20px/1.4 var(--mono); text-align:center; letter-spacing:.12em; margin-top:var(--s2); min-width:0}
+input[inputmode=numeric] {font-size:24px; letter-spacing:.28em}
+input::placeholder {color:#6a6a6a; opacity:1}
+label {display:block; font-weight:600; font-size:var(--small); margin-top:var(--s5)}
+button {background:var(--ink); color:white; font-weight:600; margin-top:var(--s4); cursor:pointer}
+button:hover {background:var(--deep)}
+button:disabled {opacity:.62; cursor:wait}
+.google,.secondary {background:var(--paper); color:var(--ink); border-color:var(--ink)}
+.google {display:flex; justify-content:center; align-items:center; gap:var(--s3); margin-top:var(--s6)}
+.google:hover,.secondary:hover {background:var(--mist); border-color:var(--ink)}
+.text-button,summary,a {color:var(--ink); cursor:pointer; font-weight:600; font-size:var(--small)}
+.text-button {margin-top:var(--s1); background:none}
+.text-button:hover {background:var(--mist)}
+:focus-visible {outline:3px solid var(--ink); outline-offset:3px}
+#notice {padding:var(--s3) var(--s4); margin:0}
+#notice.error {color:var(--alert); background:var(--paper); border-left:3px solid var(--alert); margin-bottom:var(--s4)}
+#setup p,#request p {font-size:var(--small)}
+#qr {display:block; width:min(100%,220px); height:auto; margin:var(--s3) auto; image-rendering:pixelated; }
+#otpauth {display:block; text-align:center; padding:var(--s3); text-underline-offset:3px}
+#otpauth:not([href]) {display:none}
+summary {padding:var(--s3) 0; text-align:center}
+details {border-bottom:1px solid var(--line); padding-bottom:var(--s2)}
+details code {display:block; font:var(--small)/1.6 var(--mono); user-select:all; margin:var(--s2); padding:var(--s2); background:var(--mist)}
+.value {overflow-wrap:anywhere; unicode-bidi:isolate}
+#code-list {list-style:none; display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:var(--s2) var(--s3); padding:var(--s4) var(--s2); margin-top:var(--s5); border-block:1px solid var(--line)}
+li {text-align:center; font:600 var(--copy)/1.55 var(--mono); letter-spacing:.02em; user-select:all}
+#copy-note {font-size:var(--small); text-align:center}
+#code {font:600 22px/1.4 var(--mono); letter-spacing:.08em}
+dl {display:grid; grid-template-columns:auto minmax(0,1fr); align-items:baseline; gap:var(--s2) var(--s4); padding:var(--s4); border-block:1px solid var(--line); font-size:var(--small); margin-top:var(--s4)}
+dt {color:var(--text)}
+dd {font-weight:600}
+.actions {display:flex; gap:var(--s3)}
+#web-login {margin:0 auto; max-width:304px; min-height:52px}
+@media(max-width:520px) {
+  .viewport {padding:var(--s5)}
+  :root {--title:24px}
+  main:has(#ask:not([hidden]) #web-intro:not([hidden])) header img {width:min(292px,64vw)}
+}
+@media(max-width:375px) {
+  .viewport {padding:var(--s4)}
+  #code-list {column-gap:var(--s1)}
+  li {font-size:var(--small); letter-spacing:0}
+  dl {grid-template-columns:minmax(0,1fr); row-gap:var(--s1)}
+}
+@media(max-height:600px) {
+  .viewport {padding-block:var(--s3)}
+  main:has(#ask:not([hidden]) #web-intro:not([hidden])) header img {width:min(100%,44vh)}
+}
 </style>
 </head>
 <body>
-<h1>통문 로그인</h1>
+<div class="viewport">
+<main>
+<header>
+<img src="data:image/png;base64,{{TONGMUN_LOGO}}" width="876" height="876" alt="">
+<h1>통문</h1>
+</header>
 <p id="notice" role="status"></p>
 <section id="ask">
-<button id="web-login" hidden>구글로 로그인</button>
+<div id="web-intro" hidden>
+<h2 id="phone-title" hidden>휴대폰 연결</h2>
+<button id="web-login" class="google" hidden><svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true">
+<path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92a5.06 5.06 0 0 1-2.2 3.32v2.76h3.57c2.09-1.92 3.27-4.75 3.27-8.09Z"/>
+<path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.76c-.98.66-2.23 1.05-3.71 1.05-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84A11 11 0 0 0 12 23Z"/>
+<path fill="#FBBC05" d="M5.84 14.1a6.6 6.6 0 0 1 0-4.2V7.06H2.18a11 11 0 0 0 0 9.88l3.66-2.84Z"/>
+<path fill="#EA4335" d="M12 5.37c1.62 0 3.07.56 4.21 1.65l3.15-3.15A10.56 10.56 0 0 0 12 1 11 11 0 0 0 2.18 7.06L5.84 9.9C6.71 7.3 9.14 5.37 12 5.37Z"/></svg>Google로 로그인</button>
+</div>
 <form id="ask-form">
-<p><label>명령의 화면에 나온 확인 코드<br><input id="ask-code" autocomplete="off" maxlength="9" required></label></p>
-<button>구글로 로그인</button>
+<h2>기기 연결</h2>
+<p>연결할 기기의 터미널에 표시된 코드를 입력하세요.</p>
+<label>확인 코드<input id="ask-code" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="9" placeholder="ABCD-EFGH" required></label>
+<button class="google"><svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true">
+<path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92a5.06 5.06 0 0 1-2.2 3.32v2.76h3.57c2.09-1.92 3.27-4.75 3.27-8.09Z"/>
+<path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.76c-.98.66-2.23 1.05-3.71 1.05-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84A11 11 0 0 0 12 23Z"/>
+<path fill="#FBBC05" d="M5.84 14.1a6.6 6.6 0 0 1 0-4.2V7.06H2.18a11 11 0 0 0 0 9.88l3.66-2.84Z"/>
+<path fill="#EA4335" d="M12 5.37c1.62 0 3.07.56 4.21 1.65l3.15-3.15A10.56 10.56 0 0 0 12 1 11 11 0 0 0 2.18 7.06L5.84 9.9C6.71 7.3 9.14 5.37 12 5.37Z"/></svg>Google로 로그인</button>
 </form>
 </section>
 <section id="setup" hidden>
-<p>처음 로그인했습니다. 인증 앱에 아래 비밀을 등록하세요.</p>
-<p>비밀: <code id="secret" class="value"></code></p>
-<p><a id="otpauth">이 기기의 인증 앱에서 열기</a></p>
+<h2>인증 앱 등록</h2>
+<p>Google Authenticator에서 <strong>＋ → QR 코드 스캔</strong>을 선택하고 아래 코드를 스캔하세요.</p>
+<canvas id="qr" hidden role="img" aria-label="통문 2단계 인증 등록 QR 코드"></canvas>
+<a id="otpauth">이 기기의 인증 앱에서 열기</a>
+<details><summary>설정 키 직접 입력</summary><code id="secret" class="value"></code></details>
 </section>
 <section id="totp" hidden>
+<div id="verify-intro" hidden>
+<h2 id="verify-title">2단계 인증</h2>
+<p id="verify-hint">인증 앱에서 통문 계정의 6자리 코드를 확인하세요.</p>
+</div>
 <form id="totp-form">
-<p><label><span id="totp-label">인증 앱의 코드</span><br><input id="totp-code" autocomplete="one-time-code" maxlength="32" required></label></p>
+<label><span id="totp-label">인증 코드</span><input id="totp-code" autocomplete="one-time-code" autocapitalize="off" spellcheck="false" maxlength="32" required></label>
 <button>확인</button>
-<button type="button" id="backup" hidden>복구 코드로 하기</button>
+<button type="button" id="backup" class="text-button" hidden>복구 코드로 로그인</button>
 </form>
 </section>
 <section id="codes" hidden>
-<p>복구 코드입니다. 지금 한 번만 보입니다. 안전한 곳에 적어 두세요.</p>
+<h2>복구 코드 보관</h2>
+<p>인증 앱을 쓸 수 없을 때 필요한 일회용 코드입니다. <strong>지금만 표시되니</strong> 안전한 곳에 저장하세요.</p>
 <ul id="code-list"></ul>
-<button id="codes-done">적어 두었습니다</button>
+<button id="copy-codes" class="secondary">복구 코드 전체 복사</button>
+<p id="copy-note" role="status"></p>
+<button id="codes-done">보관했어요. 계속하기</button>
 </section>
 <section id="request" hidden>
-<p>방금 내가 실행한 명령의 청인지 확인하세요. 확인 코드가 명령의 화면과 다르거나 내가 실행하지 않았으면 거절하세요.</p>
-<p>이미 내가 쓰는 키의 이름이면 갱신입니다. 허락하면 옛 키는 바로 끊기고, 주제는 아래 것으로 통째로 바뀝니다.</p>
+<h2>기기 연결 요청</h2>
+<p><span id="compare">터미널의 확인 코드와 비교하세요.</span> 직접 요청하지 않았거나 코드가 다르면 <strong>거절</strong>하세요.</p>
 <dl>
 <dt>확인 코드</dt><dd id="code" class="value"></dd>
-<dt>키 이름</dt><dd id="name" class="value"></dd>
+<dt id="name-label">키 이름</dt><dd id="name" class="value"></dd>
 <dt>발행할 주제</dt><dd id="publish"></dd>
 <dt>받을 주제</dt><dd id="subscribe"></dd>
 </dl>
-<button id="approve">허락</button>
-<button id="deny">거절</button>
+<p>같은 이름의 키가 있으면 승인 즉시 기존 키가 해지되고 발행·구독 주제가 위 목록으로 교체됩니다.</p>
+<div class="actions"><button id="deny" class="secondary">거절</button><button id="approve">연결 승인</button></div>
 </section>
+</main>
+</div>
 <script>
 "use strict";
+/*QR_SOURCE*/
+function drawSetup(uri) {
+  if (!uri.startsWith("otpauth://totp/")) return;
+  $("otpauth").href = uri;
+  const qr = qrcode(0, "M");
+  qr.addData(uri, "Byte");
+  qr.make();
+  const canvas = $("qr"), n = qr.getModuleCount(), scale = 5;
+  canvas.width = canvas.height = (n + 8) * scale;
+  const ctx = canvas.getContext("2d");
+  ctx.fillStyle = "white";
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.fillStyle = "black";
+  for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
+    if (qr.isDark(y, x)) ctx.fillRect((x + 4) * scale, (y + 4) * scale, scale, scale);
+  }
+  canvas.hidden = false;
+}
+function clearSetup() {
+  $("qr").width = 0;
+  $("qr").hidden = true;
+  $("secret").textContent = "";
+  $("otpauth").removeAttribute("href");
+}
+window.addEventListener("pagehide", clearSetup);
 const $ = id => document.getElementById(id);
 const saved = "tongmun-user-code";
+const phonePrefix = "phoneman:";
+const validCode = /^[BCDFGHJKLMNPQRSTVWXZ]{4}-[BCDFGHJKLMNPQRSTVWXZ]{4}$/;
+let phoneRequest = false;
 // 토큰은 이 변수에만 둔다. 쿠키가 아니므로 다른 사이트가 대신 보낼 수 없다.
 let token = "", check = "";
 
-const say = text => { $("notice").textContent = text; };
+const say = (text, error = false) => {
+  $("notice").textContent = text;
+  $("notice").classList.toggle("error", error);
+  if (error) $("notice").scrollIntoView({block:"nearest"});
+};
 const show = (...ids) => {
   for (const id of ["ask", "setup", "totp", "codes", "request"]) $(id).hidden = !ids.includes(id);
 };
@@ -92,7 +224,7 @@ async function run(work) {
   const buttons = document.querySelectorAll("button");
   buttons.forEach(b => { b.disabled = true; });
   say("");
-  try { await work(); } catch (e) { say(e.message); }
+  try { await work(); } catch (e) { say(e.message, true); }
   buttons.forEach(b => { b.disabled = false; });
 }
 
@@ -106,6 +238,14 @@ function list(id, items) {
 }
 
 function askCode(path, label) {
+  const backup = path.endsWith("/backup");
+  $("verify-intro").hidden = path.endsWith("/confirm");
+  $("totp-code").inputMode = backup ? "text" : "numeric";
+  if (backup) {
+    $("verify-title").textContent = "복구 코드로 로그인";
+    $("verify-hint").textContent = "보관한 복구 코드 중 아직 사용하지 않은 코드를 하나 입력하세요.";
+    say("");
+  }
   check = path;
   $("totp-label").textContent = label;
   $("totp-code").value = "";
@@ -119,12 +259,26 @@ async function open() {
     location.replace("/");
     return;
   }
-  const code = sessionStorage.getItem(saved) || "";
+  const pending = sessionStorage.getItem(saved) || "";
+  phoneRequest = pending.startsWith(phonePrefix);
+  const code = phoneRequest ? pending.slice(phonePrefix.length) : pending;
   const req = await call("GET", "/v1/login/requests?user_code=" + encodeURIComponent(code));
   if (req.status !== "pending") {
     show();
-    say({ approved: "이미 허락한 청입니다", denied: "이미 거절한 청입니다" }[req.status] || "청이 끝났습니다. 명령을 다시 실행하세요");
+    say({ approved: "이미 승인한 요청입니다", denied: "이미 거절한 요청입니다" }[req.status] ||
+      (phoneRequest ? "요청이 만료되었습니다. 앱에서 다시 연결하세요." : "요청이 만료되었습니다. 명령을 다시 실행하세요"));
     return;
+  }
+  if (phoneRequest) {
+    if (!validCode.test(code) || req.user_code !== code || req.name !== "phoneman") {
+      token = "";
+      sessionStorage.removeItem(saved);
+      show();
+      say("기기 이름 또는 확인 코드가 일치하지 않습니다. 앱에서 다시 연결하세요.", true);
+      return;
+    }
+    $("name-label").textContent = "기기 이름";
+    $("compare").textContent = "앱에서 ‘코드 확인 · 브라우저 다시 열기’를 펼쳐 기기 이름과 확인 코드를 대조하세요.";
   }
   $("code").textContent = req.user_code;
   $("name").textContent = plain(req.name);
@@ -139,6 +293,7 @@ const ended = ["name_taken", "key_used", "already_decided", "expired"];
 async function decide(path, done) {
   try {
     await call("POST", path, { user_code: $("code").textContent });
+    done += phoneRequest ? " 창을 닫거나 뒤로 가기를 눌러 앱으로 돌아가세요." : " 이 창을 닫아도 됩니다";
   } catch (e) {
     if (!ended.includes(e.code)) throw e;
     done = e.message;
@@ -159,6 +314,7 @@ $("totp-form").addEventListener("submit", e => {
   e.preventDefault();
   run(async () => {
     const got = await call("POST", check, { code: $("totp-code").value.trim() });
+    clearSetup();
     token = got.access_token;
     if (!got.backup_codes) return open();
     $("code-list").replaceChildren(...got.backup_codes.map(code => {
@@ -173,23 +329,44 @@ $("backup").addEventListener("click", () => {
   askCode("/v1/login/totp/backup", "복구 코드");
   $("backup").hidden = true;
 });
+$("copy-codes").addEventListener("click", async () => {
+  const lines = Array.from($("code-list").children, item => item.textContent);
+  if (!lines.length) return;
+  try {
+    await navigator.clipboard.writeText(lines.join("\n"));
+    $("copy-note").textContent = "복사했어요. 안전한 곳에 붙여넣어 보관하세요.";
+  } catch {
+    $("copy-note").textContent = "복사할 수 없습니다. 코드를 하나씩 선택해 복사하세요.";
+  }
+});
 $("codes-done").addEventListener("click", () => run(async () => {
   $("code-list").replaceChildren();
+  $("copy-note").textContent = "";
+  $("copy-codes").hidden = true;
   await open();
 }));
-$("approve").addEventListener("click", () => run(() => decide("/v1/login/approve", "허락했습니다. 이 창을 닫아도 됩니다")));
-$("deny").addEventListener("click", () => run(() => decide("/v1/login/deny", "거절했습니다. 이 창을 닫아도 됩니다")));
+$("approve").addEventListener("click", () => run(() => decide("/v1/login/approve", "승인했습니다.")));
+$("deny").addEventListener("click", () => run(() => decide("/v1/login/deny", "거절했습니다.")));
 
 const query = new URLSearchParams(location.search);
+// 앱 표시만 구분한다. 승인에는 인증 후 조회한 기기와 명시적인 선택이 필요하다.
+const mobileLink = location.pathname === "/v1/login" && location.hash === "#phoneman" &&
+  query.size === 1 && validCode.test(query.get("user_code") || "");
 // 구글이 준 코드가 주소와 방문 기록에 남지 않게 한다.
 history.replaceState(null, "", location.pathname);
-if (location.pathname === "/api/tongmun/login") {
+function loginButton(target) {
   $("ask-form").hidden = true;
-  $("web-login").hidden = false;
+  $("web-intro").hidden = $("web-login").hidden = false;
+  $("phone-title").hidden = target === "browser";
   $("web-login").onclick = () => {
-    sessionStorage.setItem(saved, "browser");
+    sessionStorage.setItem(saved, target);
     location.assign("/v1/login/start");
   };
+}
+if (location.pathname === "/api/tongmun/login") {
+  loginButton("browser");
+} else if (mobileLink) {
+  loginButton(phonePrefix + query.get("user_code"));
 } else if (query.has("state")) {
   show();
   run(async () => {
@@ -199,19 +376,23 @@ if (location.pathname === "/api/tongmun/login") {
       if (got.next === "mfa_setup") {
         const totp = await call("POST", "/v1/login/totp");
         $("secret").textContent = totp.secret;
-        if (totp.otpauth_uri.startsWith("otpauth://")) $("otpauth").href = totp.otpauth_uri;
-        askCode("/v1/login/totp/confirm", "인증 앱에 나온 코드");
+        try { drawSetup(totp.otpauth_uri); } catch { say("QR 코드를 표시할 수 없어 설정 키로 등록해 주세요."); }
+        askCode("/v1/login/totp/confirm", "인증 앱의 6자리 코드");
         show("setup", "totp");
       } else {
-        askCode("/v1/login/totp/verify", "인증 앱의 코드");
+        askCode("/v1/login/totp/verify", "인증 코드");
         $("backup").hidden = false;
         show("totp");
       }
     } catch (e) {
-      if (sessionStorage.getItem(saved) === "browser") {
+      const target = sessionStorage.getItem(saved) || "";
+      if (target.startsWith(phonePrefix)) {
+        sessionStorage.removeItem(saved);
+        loginButton(target);
+      } else if (target === "browser") {
         sessionStorage.removeItem(saved);
         $("ask-form").hidden = true;
-        $("web-login").hidden = false;
+        $("web-intro").hidden = $("web-login").hidden = false;
         $("web-login").onclick = () => location.replace("/api/tongmun/login");
       } else {
         $("ask-code").value = sessionStorage.getItem(saved) || "";
