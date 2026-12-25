@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -22,6 +24,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -290,6 +293,153 @@ func (p peer) ack(publisher, id string) {
 	p.t.Helper()
 	p.send(fmt.Sprintf(`{"type":"ack","version":1,"publisher":%q,"id":%q}`, publisher, id))
 	p.read(fmt.Sprintf(`{"type":"acked","version":1,"publisher":%q,"id":%q}`, publisher, id))
+}
+
+// 초기화 오류는 정해 둔 문구로만 나가고, 원문은 문구에도 오류 사슬에도 남지 않는다.
+func TestSetupFailureHidesOriginal(t *testing.T) {
+	const base = "PostgreSQL 초기화 실패"
+	for _, tt := range []struct{ code, want string }{
+		{"42501", base + ": 권한 부족(42501)"},
+		{"42P01", base + ": 테이블 없음(42P01)"},
+		{"42703", base + ": 열 없음(42703)"},
+		{"3F000", base + ": 스키마 없음(3F000)"},
+		{"3D000", base + ": 데이터베이스 없음(3D000)"},
+		{"28P01", base + ": 인증 거절(28P01)"},
+		{"28000", base + ": 인증 거절(28000)"},
+		{"XX000", base},
+		{"secret", base},
+	} {
+		pg := &pgconn.PgError{Code: tt.code, Message: "secret", Detail: "secret", Hint: "secret", Where: "secret", InternalQuery: "secret", TableName: "secret"}
+		for _, err := range []error{pg, fmt.Errorf("host=10.0.0.1 user=secret: %w", pg)} {
+			got := setupFailure(err)
+			if got.Error() != tt.want {
+				t.Errorf("%s: %q, want %q", tt.code, got, tt.want)
+			}
+			if errors.Unwrap(got) != nil {
+				t.Errorf("%s: 원문을 감쌌습니다", tt.code)
+			}
+		}
+	}
+	if got := setupFailure(errors.New("dial tcp 10.0.0.1:5432: secret")); got.Error() != base {
+		t.Errorf("%q, want %q", got, base)
+	}
+}
+
+// 일시적 연결 오류만 다시 시도한다. 묶인 오류에 다시 해도 같은 것이 하나라도 있으면 멈춘다.
+func TestReachRetriesTransientOnly(t *testing.T) {
+	code := func(c string) error { return fmt.Errorf("connect: %w", &pgconn.PgError{Code: c}) }
+	refused := &net.OpError{Op: "dial", Net: "tcp", Err: os.NewSyscallError("connect", syscall.ECONNREFUSED)}
+	noTLS := errors.New("server refused TLS connection")
+	for _, tt := range []struct {
+		name  string
+		err   error
+		retry bool
+	}{
+		{"접속 거절", refused, true},
+		{"DNS 이름 없음", fmt.Errorf("resolve: %w", &net.DNSError{Err: "no such host", Name: "postgres", IsNotFound: true}), true},
+		{"읽기 끊김", &net.OpError{Op: "read", Net: "tcp", Err: syscall.ECONNRESET}, true},
+		{"EOF", fmt.Errorf("receive: %w", io.ErrUnexpectedEOF), true},
+		{"기동 중", code("57P03"), true},
+		{"연결 수 초과", code("53300"), true},
+		{"TLS 거절 뒤 기동 중", errors.Join(noTLS, code("57P03")), true},
+		{"TLS 거절", noTLS, false},
+		{"비밀번호", code("28P01"), false},
+		{"인증", code("28000"), false},
+		{"권한", code("42501"), false},
+		{"구문", code("42601"), false},
+		{"DB 없음", code("3D000"), false},
+		{"접속 거절과 인증", errors.Join(refused, code("28P01")), false},
+		{"서버 인증서", fmt.Errorf("tls: %w", &tls.CertificateVerificationError{Err: x509.UnknownAuthorityError{}}), false},
+		{"클라이언트 인증서", &net.OpError{Op: "remote error", Err: errors.New("tls: bad certificate")}, false},
+		{"소켓 권한", &net.OpError{Op: "dial", Net: "unix", Err: os.NewSyscallError("connect", syscall.EACCES)}, false},
+		{"모르는 오류", errors.New("unknown"), false},
+	} {
+		calls, waits := 0, 0
+		err := reach(t.Context(), func(context.Context) error {
+			if calls++; calls == 1 {
+				return tt.err
+			}
+			return nil
+		}, func(context.Context, time.Duration) error { waits++; return nil })
+		if tt.retry && (err != nil || calls != 2 || waits != 1) || !tt.retry && (err != tt.err || calls != 1 || waits != 0) {
+			t.Errorf("%s: %v, 시도 %d, 대기 %d", tt.name, err, calls, waits)
+		}
+	}
+}
+
+// 간격은 250ms에서 두 배씩 늘어 2초에서 멈추고, 시한이 끝나면 마지막 연결 오류를 준다.
+func TestReachBacksOffUntilDeadline(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	last := &pgconn.PgError{Code: "57P03"}
+	var delays []time.Duration
+	calls := 0
+	err := reach(ctx, func(context.Context) error { calls++; return last }, func(ctx context.Context, d time.Duration) error {
+		if delays = append(delays, d); len(delays) == 5 {
+			cancel()
+		}
+		return ctx.Err()
+	})
+	want := []time.Duration{250 * time.Millisecond, 500 * time.Millisecond, time.Second, 2 * time.Second, 2 * time.Second}
+	if err != error(last) || calls != 5 || !slices.Equal(delays, want) {
+		t.Fatalf("%v, 시도 %d, 간격 %v", err, calls, delays)
+	}
+	if err := pause(ctx, time.Hour); !errors.Is(err, context.Canceled) {
+		t.Fatal("시한이 끝났는데 기다렸습니다:", err)
+	}
+}
+
+// 시도 중에 시한이 끝나면 앞서 본 일시적 오류를 준다. 앞선 오류가 없거나 영구 오류가 섞이면 그 시도의 오류를 준다.
+func TestReachKeepsCauseAtDeadline(t *testing.T) {
+	starting := &pgconn.PgError{Code: "57P03"}
+	expired := fmt.Errorf("connect: %w", context.DeadlineExceeded)
+	denied := errors.Join(expired, &pgconn.PgError{Code: "28P01"})
+	for _, tt := range []struct {
+		name  string
+		first error // nil이면 첫 시도에서 시한이 끝난다
+		final error
+		want  error
+	}{
+		{"앞선 일시 오류", starting, expired, starting},
+		{"앞선 오류 없음", nil, expired, expired},
+		{"영구 오류 우선", starting, denied, denied},
+	} {
+		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+		first := tt.first
+		err := reach(ctx, func(ctx context.Context) error {
+			if e := first; e != nil {
+				first = nil
+				return e
+			}
+			<-ctx.Done()
+			return tt.final
+		}, func(context.Context, time.Duration) error { return nil })
+		cancel()
+		if err != tt.want {
+			t.Errorf("%s: %v, want %v", tt.name, err, tt.want)
+		}
+	}
+}
+
+// 소유자가 아닌 역할은 빈 저장소를 갖추지 못하고, 권한 부족만 알린다.
+func TestDatabaseReportsMissingPrivilege(t *testing.T) {
+	db := empty(t)
+	role := fmt.Sprintf("r%d", time.Now().UnixNano())
+	do(t, db, `CREATE ROLE `+role+` LOGIN`)
+	t.Setenv("PGHOST", scratch)
+	t.Setenv("PGUSER", role)
+	t.Setenv("PGDATABASE", one[string](t, db, `SELECT current_database()`))
+	t.Setenv("PGPASSFILE", "/dev/null")
+	t.Setenv("PGPORT", "5432")
+	started, err := database(t.Context())
+	if err == nil {
+		started.Close()
+		t.Fatal("권한 없이 저장소를 갖췄습니다")
+	}
+	expect(t, err.Error(), "PostgreSQL 초기화 실패: 권한 부족(42501)")
+	if one[bool](t, db, `SELECT to_regnamespace('tongmun') IS NOT NULL`) {
+		t.Fatal("실패한 초기화가 스키마를 남겼습니다")
+	}
 }
 
 // 형식이 틀린 프레임은 거절하고 연결은 둔다. 1 MiB를 넘는 프레임만 연결을 닫는다.

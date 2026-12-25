@@ -3,10 +3,12 @@ package broker
 import (
 	"context"
 	"crypto/sha256"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -18,6 +20,7 @@ import (
 	"github.com/coder/websocket"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	tm "github.com/tangine/tangine/go/pkg/tangine"
 
@@ -40,18 +43,119 @@ func database(ctx context.Context) (*pgxpool.Pool, error) {
 		return nil, errors.New("PostgreSQL 설정 오류")
 	}
 	config.MaxConns = maxStore
+	// 정하지 않으면 pgxpool이 2분을 쓴다. 응답 없는 접속 하나가 아래 15초를 다 쓰지 않게 한다.
+	if config.ConnConfig.ConnectTimeout <= 0 {
+		config.ConnConfig.ConnectTimeout = 3 * time.Second
+	}
 	pool, e := pgxpool.NewWithConfig(ctx, config)
 	if e != nil {
 		return nil, errors.New("PostgreSQL 설정 오류")
 	}
 	c, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	if setupGateway(c, pool) != nil {
+	if e := reach(c, pool.Ping, pause); e != nil {
 		pool.Close()
-		return nil, errors.New("PostgreSQL 초기화 실패")
+		return nil, setupFailure(e)
+	}
+	if e := setupGateway(c, pool); e != nil {
+		pool.Close()
+		return nil, setupFailure(e)
 	}
 	return pool, nil
 }
+
+// reach는 DB가 응답할 때까지 기다린다. 일시적 연결 오류만 ctx의 시한 안에서 다시 시도하고, 끝내 닿지 못하면 마지막 연결 오류를 준다.
+// 시도 중에 시한이 끝나면 그 시한 오류 대신 앞서 본 일시적 오류를 준다. 영구 오류는 언제나 그대로 준다.
+func reach(ctx context.Context, ping func(context.Context) error, wait func(context.Context, time.Duration) error) error {
+	var last error
+	for delay := 250 * time.Millisecond; ; delay = min(2*delay, 2*time.Second) {
+		err := ping(ctx)
+		if err == nil {
+			return nil
+		}
+		transient, permanent := connectFailure(err)
+		if ctx.Err() != nil {
+			if last != nil && !permanent && errors.Is(err, ctx.Err()) {
+				return last
+			}
+			return err
+		}
+		if !transient || permanent {
+			return err
+		}
+		last = err
+		if wait(ctx, delay) != nil {
+			return err
+		}
+	}
+}
+
+func pause(ctx context.Context, d time.Duration) error {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
+// connectFailure는 연결 오류에 일시적인 것과 다시 해도 같은 것이 들어 있는지 본다. 모르는 오류는 어느 쪽도 아니다.
+// pgx는 접속 시도마다의 오류를 묶어서 준다. sslmode=prefer면 TLS를 거절당한 오류와 평문 접속의 오류가 함께 온다.
+func connectFailure(err error) (transient, permanent bool) {
+	switch e := err.(type) {
+	case nil:
+		return false, false
+	case *pgconn.PgError:
+		switch e.Code {
+		case "57P01", "57P02", "57P03", "53300", "08000", "08001", "08003", "08006":
+			return true, false
+		}
+		return false, true
+	case *tls.CertificateVerificationError:
+		return false, true
+	case *net.DNSError:
+		return true, false
+	case *net.OpError:
+		// TLS 경고(인증서 거절 등)도 OpError로 오지만 Op가 "remote error"나 "local error"다.
+		network := e.Op == "dial" || e.Op == "read" || e.Op == "write"
+		ok := network && !errors.Is(e, os.ErrPermission)
+		return ok, !ok
+	case interface{ Unwrap() []error }:
+		for _, one := range e.Unwrap() {
+			t, p := connectFailure(one)
+			transient, permanent = transient || t, permanent || p
+		}
+		return transient, permanent
+	case interface{ Unwrap() error }:
+		return connectFailure(e.Unwrap())
+	}
+	return err == io.EOF || err == io.ErrUnexpectedEOF || err == context.DeadlineExceeded, false
+}
+
+// setupFailure는 초기화 오류를 정해 둔 문구로만 바꾼다. 원문에는 주소, 계정, SQL이 섞일 수 있으므로 싣지도 감싸지도 않는다.
+func setupFailure(err error) error {
+	var pg *pgconn.PgError
+	if errors.As(err, &pg) {
+		switch pg.Code {
+		case "42501":
+			return errors.New("PostgreSQL 초기화 실패: 권한 부족(42501)")
+		case "42P01":
+			return errors.New("PostgreSQL 초기화 실패: 테이블 없음(42P01)")
+		case "42703":
+			return errors.New("PostgreSQL 초기화 실패: 열 없음(42703)")
+		case "3F000":
+			return errors.New("PostgreSQL 초기화 실패: 스키마 없음(3F000)")
+		case "3D000":
+			return errors.New("PostgreSQL 초기화 실패: 데이터베이스 없음(3D000)")
+		case "28P01", "28000":
+			return errors.New("PostgreSQL 초기화 실패: 인증 거절(" + pg.Code + ")")
+		}
+	}
+	return errors.New("PostgreSQL 초기화 실패")
+}
+
 func digest(b []byte) string { h := sha256.Sum256(b); return hex.EncodeToString(h[:]) }
 
 func listen(raw string) (addr string, secure bool, err error) {
