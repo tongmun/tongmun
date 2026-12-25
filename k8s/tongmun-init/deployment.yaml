@@ -1,0 +1,48 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: tongmun
+spec:
+  strategy: {type: Recreate}
+  template:
+    spec:
+      containers:
+        - name: tongmun
+          imagePullPolicy: Never
+          envFrom:
+            - secretRef: {name: tongmun-login}
+          env:
+            - name: TONGMUN_OIDC_ALLOWED_EMAILS
+              valueFrom: {secretKeyRef: {name: tongmun-admins, key: emails}}
+            - name: TONGMUN_SERVICES
+              valueFrom: {secretKeyRef: {name: tongmun-services, key: services}}
+            - {name: TONGMUN_MSGMAN_URL, value: 'wss://msgman.msgman.svc:8443/ws'}
+            - {name: TONGMUN_MSGMAN_CA, value: /run/tongmun/roots/msgman-ca.crt}
+            - {name: TONGMUN_MSGMAN_CERT, value: /run/tongmun/delegation/tls.crt}
+            - {name: TONGMUN_MSGMAN_KEY, value: /run/tongmun/delegation/tls.key}
+            - {name: MSGMAN_UNACKED_FOR, value: 24h}
+            - {name: TONGMUN_FILES_DIR, value: /data}
+            - {name: PGSSLMODE, value: verify-full}
+            - {name: PGSSLROOTCERT, value: /run/tongmun/roots/postgres-ca.crt}
+            - {name: SSL_CERT_FILE, value: /run/tongmun/roots/web-ca.crt}
+          volumeMounts:
+            - {name: roots, mountPath: /run/tongmun/roots, readOnly: true}
+            - {name: delegation, mountPath: /run/tongmun/delegation, readOnly: true}
+            - {name: files, mountPath: /data}
+      volumes:
+        - name: tls
+          secret: null
+          projected:
+            sources:
+              - secret: {name: tongmun-server-tls}
+              - configMap: {name: tongmun-client-ca, items: [{key: client-ca.crt, path: client-ca.crt}]}
+        - name: roots
+          projected:
+            sources:
+              - configMap: {name: tongmun-msgman-ca, items: [{key: ca.crt, path: msgman-ca.crt}]}
+              - configMap: {name: tongmun-postgres-ca, items: [{key: ca.crt, path: postgres-ca.crt}]}
+              - configMap: {name: tongmun-web-ca, items: [{key: ca.crt, path: web-ca.crt}]}
+        - name: delegation
+          secret: {secretName: tongmun-delegation-tls}
+        - name: files
+          persistentVolumeClaim: {claimName: tongmun-files}

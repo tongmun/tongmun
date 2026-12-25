@@ -1,0 +1,25 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: tongmun
+resources:
+  - ../tongmun
+  - storage.yaml
+patches:
+  - target: {kind: Service, name: tongmun}
+    patch: |-
+      - {op: replace, path: /spec/type, value: ClusterIP}
+      - {op: remove, path: /spec/ports/0/nodePort}
+  - target: {kind: NetworkPolicy, name: tongmun}
+    patch: |-
+      - op: replace
+        path: /spec/ingress
+        value:
+          - from:
+              - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: gateman}}
+                podSelector: {matchLabels: {app.kubernetes.io/name: gateman, app.kubernetes.io/instance: tongmun}}
+            ports: [{protocol: TCP, port: 8444}]
+  - path: deployment.yaml
+images:
+  - name: localhost:30500/tongmun
+    newName: registry.invalid/tongmun/tongmun
+    digest: sha256:10445a24576263fb34131239c1b1824dce8b036e917ce8b9f91c577f7888bac3
