@@ -1,5 +1,7 @@
 # 통문(Tongmun) · v0.2.1
 
+[![통문 설치판 v0.0.1](https://img.shields.io/badge/tongctl-v0.0.1-222222)](https://github.com/tongmun/tongctl/releases/tag/v0.0.1)
+
 통문(通文, Tongmun)은 외부 인증·인가와 서비스별 중계를 맡는 용골 기반 게이트웨이와 Go 클라이언트를 제공한다. 토문은 하나의 목표를 지속적으로 책임지고, 필요한 기능을 어떤 순서로 쓸지 결정하는 프로그램이다.
 
 | 목적 | 시작점 |
