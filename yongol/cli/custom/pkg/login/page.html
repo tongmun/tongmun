@@ -184,6 +184,7 @@ function clearSetup() {
 window.addEventListener("pagehide", clearSetup);
 const $ = id => document.getElementById(id);
 const saved = "tongmun-user-code";
+const setupKey = "tongmun-install-check";
 const phonePrefix = "phoneman:";
 const validCode = /^[BCDFGHJKLMNPQRSTVWXZ]{4}-[BCDFGHJKLMNPQRSTVWXZ]{4}$/;
 let phoneRequest = false;
@@ -204,6 +205,11 @@ const plain = text => text.replace(/[\p{C}\p{Z}]/gu, c => c === " " ? c : "\\u{"
 async function call(method, path, body) {
   const headers = {};
   if (token) headers.Authorization = "Bearer " + token;
+  if (path === "/api/tongmun/session") {
+    const setup = sessionStorage.getItem(setupKey);
+    sessionStorage.removeItem(setupKey);
+    if (setup && /^[a-f0-9]{64}$/.test(setup)) headers["Tongctl-Setup"] = setup;
+  }
   if (body) headers["Content-Type"] = "application/json";
   let res;
   try {
@@ -352,7 +358,9 @@ const query = new URLSearchParams(location.search);
 // 앱 표시만 구분한다. 승인에는 인증 후 조회한 기기와 명시적인 선택이 필요하다.
 const mobileLink = location.pathname === "/v1/login" && location.hash === "#phoneman" &&
   query.size === 1 && validCode.test(query.get("user_code") || "");
-// 구글이 준 코드가 주소와 방문 기록에 남지 않게 한다.
+const setupLink = location.pathname === "/api/tongmun/login" && location.search === "" &&
+  /^#setup=([a-f0-9]{64})$/.exec(location.hash);
+// 설치 확인값과 구글이 준 코드가 주소와 방문 기록에 남지 않게 한다.
 history.replaceState(null, "", location.pathname);
 function loginButton(target) {
   $("ask-form").hidden = true;
@@ -364,6 +372,8 @@ function loginButton(target) {
   };
 }
 if (location.pathname === "/api/tongmun/login") {
+  sessionStorage.removeItem(setupKey);
+  if (setupLink) sessionStorage.setItem(setupKey, setupLink[1]);
   loginButton("browser");
 } else if (mobileLink) {
   loginButton(phonePrefix + query.get("user_code"));

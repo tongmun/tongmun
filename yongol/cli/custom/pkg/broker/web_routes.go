@@ -173,7 +173,18 @@ func (b *browser) routes(next http.Handler, local *localWeb) http.Handler {
 		if local != nil {
 			ctx = context.WithValue(ctx, localOrigin{}, "http://"+local.host)
 		}
+		var proof *setupResponse
+		if local == nil && name == "front" && user.email == owner && r.Method == "GET" && (p == "/" || p == "/api/front/home") {
+			proof = b.inspectSetup(w, browserKey(r))
+			if proof != nil {
+				r.Header.Set("Accept-Encoding", "identity")
+				w = proof
+			}
+		}
 		proxyService(w, r.WithContext(context.WithValue(ctx, proxyTrace{}, q.lease.trace)), app.target, q.Actor, listing, ws)
+		if proof != nil && ctx.Err() == nil {
+			b.finishSetup(proof, p, q.Actor)
+		}
 	})
 }
 

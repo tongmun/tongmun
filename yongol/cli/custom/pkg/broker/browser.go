@@ -57,6 +57,7 @@ type browser struct {
 	db       *pgxpool.Pool
 	mu       sync.Mutex
 	sessions map[string]*webSession
+	setup    *setupCheck
 }
 
 type webSession struct {
@@ -311,6 +312,7 @@ func (b *browser) exchange(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	b.end(previous, context.Canceled)
+	b.beginSetup(r, email, digest([]byte(raw)), until)
 	setWebCookie(w, raw, int(webLifetime/time.Second))
 	w.WriteHeader(http.StatusNoContent)
 }
