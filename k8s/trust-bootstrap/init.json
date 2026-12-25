@@ -1,0 +1,385 @@
+{
+  "apiVersion": "v1",
+  "kind": "List",
+  "items": [
+    {
+      "apiVersion": "v1",
+      "kind": "ServiceAccount",
+      "metadata": {
+        "name": "trust-bootstrap",
+        "namespace": "tongmun"
+      },
+      "automountServiceAccountToken": false
+    },
+    {
+      "apiVersion": "admissionregistration.k8s.io/v1",
+      "kind": "ValidatingAdmissionPolicy",
+      "metadata": {
+        "name": "trust-bootstrap.tongmun.com"
+      },
+      "spec": {
+        "failurePolicy": "Fail",
+        "matchConstraints": {
+          "resourceRules": [
+            {
+              "apiGroups": [
+                ""
+              ],
+              "apiVersions": [
+                "v1"
+              ],
+              "operations": [
+                "CREATE"
+              ],
+              "resources": [
+                "secrets"
+              ]
+            }
+          ]
+        },
+        "matchConditions": [
+          {
+            "name": "bootstrap-only",
+            "expression": "request.userInfo.username == 'system:serviceaccount:tongmun:trust-bootstrap'"
+          }
+        ],
+        "validations": [
+          {
+            "expression": "request.namespace in ['tongmun', 'trman'] && object.metadata.name == request.namespace + '-admins' && object.type == 'Opaque' && size(object.data) == 1 && 'emails' in object.data && !has(object.metadata.ownerReferences) && !has(object.metadata.finalizers)",
+            "message": "최초 관리자 전용 Secret만 등록할 수 있습니다."
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "admissionregistration.k8s.io/v1",
+      "kind": "ValidatingAdmissionPolicyBinding",
+      "metadata": {
+        "name": "trust-bootstrap.tongmun.com"
+      },
+      "spec": {
+        "policyName": "trust-bootstrap.tongmun.com",
+        "validationActions": [
+          "Deny"
+        ]
+      }
+    },
+    {
+      "apiVersion": "rbac.authorization.k8s.io/v1",
+      "kind": "Role",
+      "metadata": {
+        "name": "trust-bootstrap",
+        "namespace": "tongmun"
+      },
+      "rules": [
+        {
+          "apiGroups": [
+            ""
+          ],
+          "resources": [
+            "secrets"
+          ],
+          "resourceNames": [
+            "tongmun-admins"
+          ],
+          "verbs": [
+            "get"
+          ]
+        },
+        {
+          "apiGroups": [
+            ""
+          ],
+          "resources": [
+            "secrets"
+          ],
+          "verbs": [
+            "create"
+          ]
+        }
+      ]
+    },
+    {
+      "apiVersion": "rbac.authorization.k8s.io/v1",
+      "kind": "RoleBinding",
+      "metadata": {
+        "name": "trust-bootstrap",
+        "namespace": "tongmun"
+      },
+      "subjects": [
+        {
+          "kind": "ServiceAccount",
+          "name": "trust-bootstrap",
+          "namespace": "tongmun"
+        }
+      ],
+      "roleRef": {
+        "apiGroup": "rbac.authorization.k8s.io",
+        "kind": "Role",
+        "name": "trust-bootstrap"
+      }
+    },
+    {
+      "apiVersion": "rbac.authorization.k8s.io/v1",
+      "kind": "Role",
+      "metadata": {
+        "name": "trust-bootstrap",
+        "namespace": "trman"
+      },
+      "rules": [
+        {
+          "apiGroups": [
+            ""
+          ],
+          "resources": [
+            "secrets"
+          ],
+          "resourceNames": [
+            "trman-admins"
+          ],
+          "verbs": [
+            "get"
+          ]
+        },
+        {
+          "apiGroups": [
+            ""
+          ],
+          "resources": [
+            "secrets"
+          ],
+          "verbs": [
+            "create"
+          ]
+        }
+      ]
+    },
+    {
+      "apiVersion": "rbac.authorization.k8s.io/v1",
+      "kind": "RoleBinding",
+      "metadata": {
+        "name": "trust-bootstrap",
+        "namespace": "trman"
+      },
+      "subjects": [
+        {
+          "kind": "ServiceAccount",
+          "name": "trust-bootstrap",
+          "namespace": "tongmun"
+        }
+      ],
+      "roleRef": {
+        "apiGroup": "rbac.authorization.k8s.io",
+        "kind": "Role",
+        "name": "trust-bootstrap"
+      }
+    },
+    {
+      "apiVersion": "networking.k8s.io/v1",
+      "kind": "NetworkPolicy",
+      "metadata": {
+        "name": "trust-bootstrap",
+        "namespace": "tongmun"
+      },
+      "spec": {
+        "podSelector": {
+          "matchLabels": {
+            "app.kubernetes.io/name": "trust-bootstrap"
+          }
+        },
+        "policyTypes": [
+          "Ingress",
+          "Egress"
+        ],
+        "ingress": [],
+        "egress": [
+          {
+            "to": [
+              {
+                "namespaceSelector": {
+                  "matchLabels": {
+                    "kubernetes.io/metadata.name": "kube-system"
+                  }
+                },
+                "podSelector": {
+                  "matchLabels": {
+                    "k8s-app": "kube-dns"
+                  }
+                }
+              }
+            ],
+            "ports": [
+              {
+                "port": 53,
+                "protocol": "UDP"
+              },
+              {
+                "port": 53,
+                "protocol": "TCP"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "cert-manager.io/v1",
+      "kind": "Certificate",
+      "metadata": {
+        "name": "tongmun-server",
+        "namespace": "tongmun"
+      },
+      "spec": {
+        "secretName": "tongmun-server-tls",
+        "issuerRef": {
+          "name": "tongmun",
+          "kind": "Issuer",
+          "group": "cert-manager.io"
+        },
+        "privateKey": {
+          "rotationPolicy": "Always"
+        },
+        "isCA": false,
+        "usages": [
+          "server auth"
+        ],
+        "dnsNames": [
+          "tongmun.tongmun.svc",
+          "tongmun-https.tongmun.svc"
+        ]
+      }
+    },
+    {
+      "apiVersion": "cert-manager.io/v1",
+      "kind": "Certificate",
+      "metadata": {
+        "name": "tongmun-delegation",
+        "namespace": "tongmun"
+      },
+      "spec": {
+        "secretName": "tongmun-delegation-tls",
+        "issuerRef": {
+          "name": "tongmun-delegation",
+          "kind": "Issuer",
+          "group": "cert-manager.io"
+        },
+        "privateKey": {
+          "rotationPolicy": "Always"
+        },
+        "isCA": false,
+        "usages": [
+          "client auth"
+        ],
+        "uris": [
+          "spiffe://tongmun.com/ns/tongmun/sa/tongmun"
+        ]
+      }
+    },
+    {
+      "apiVersion": "batch/v1",
+      "kind": "Job",
+      "metadata": {
+        "name": "trust-bootstrap",
+        "namespace": "tongmun"
+      },
+      "spec": {
+        "backoffLimit": 0,
+        "activeDeadlineSeconds": 100,
+        "template": {
+          "metadata": {
+            "labels": {
+              "app.kubernetes.io/name": "trust-bootstrap"
+            }
+          },
+          "spec": {
+            "restartPolicy": "Never",
+            "serviceAccountName": "trust-bootstrap",
+            "automountServiceAccountToken": false,
+            "enableServiceLinks": false,
+            "securityContext": {
+              "runAsNonRoot": true,
+              "runAsUser": 65532,
+              "runAsGroup": 65532,
+              "fsGroup": 65532,
+              "seccompProfile": {
+                "type": "RuntimeDefault"
+              }
+            },
+            "containers": [
+              {
+                "name": "trust-bootstrap",
+                "image": "registry.invalid/tongmun/trust-bootstrap@sha256:9fa48fdff73e1983181930a4a74f089fd59e51237ce4f515c8b5ff36fd6c9e32",
+                "imagePullPolicy": "Never",
+                "env": [
+                  {
+                    "name": "TONGMUN_OIDC_ALLOWED_EMAILS",
+                    "valueFrom": {
+                      "secretKeyRef": {
+                        "name": "tongmun-login",
+                        "key": "TONGMUN_OIDC_ALLOWED_EMAILS",
+                        "optional": true
+                      }
+                    }
+                  }
+                ],
+                "securityContext": {
+                  "allowPrivilegeEscalation": false,
+                  "readOnlyRootFilesystem": true,
+                  "capabilities": {
+                    "drop": [
+                      "ALL"
+                    ]
+                  }
+                },
+                "resources": {
+                  "requests": {
+                    "cpu": "20m",
+                    "memory": "24Mi"
+                  },
+                  "limits": {
+                    "cpu": "250m",
+                    "memory": "96Mi"
+                  }
+                },
+                "volumeMounts": [
+                  {
+                    "name": "api",
+                    "mountPath": "/var/run/secrets/kubernetes.io/serviceaccount",
+                    "readOnly": true
+                  }
+                ]
+              }
+            ],
+            "volumes": [
+              {
+                "name": "api",
+                "projected": {
+                  "defaultMode": 288,
+                  "sources": [
+                    {
+                      "serviceAccountToken": {
+                        "path": "token",
+                        "expirationSeconds": 600
+                      }
+                    },
+                    {
+                      "configMap": {
+                        "name": "kube-root-ca.crt",
+                        "items": [
+                          {
+                            "key": "ca.crt",
+                            "path": "ca.crt"
+                          }
+                        ]
+                      }
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        }
+      }
+    }
+  ]
+}

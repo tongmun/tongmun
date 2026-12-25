@@ -1,0 +1,8 @@
+opencliVersion: 1.0.0-alpha.16
+info: {title: "trust-bootstrap", version: "0.1.0", binary: "trust-bootstrap", summary: "최초 관리자 등록"}
+commands:
+  "trust-bootstrap register":
+    kind: action
+    summary: 승인한 관리자 한 명을 처음 등록한다.
+    description: 전용 설치 Job에서만 실행한다.
+    x-tangdown: Register

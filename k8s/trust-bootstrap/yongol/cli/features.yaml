@@ -1,0 +1,9 @@
+features:
+  - id: bootstrap
+    name: 관리자 초기화
+    desc: 승인한 관리자 한 명만 등록한다.
+    ops:
+      - op: Register
+        path: "trust-bootstrap register"
+        desc: 비어 있는 관리자 목록만 처음 등록한다.
+        public: true
