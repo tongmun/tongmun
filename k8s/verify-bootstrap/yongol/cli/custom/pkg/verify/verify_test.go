@@ -81,7 +81,7 @@ func (s *simulated) Receive(context.Context) (sdk.Message, error) {
 	if s.fail == "old" && s.received == 2 {
 		return sdk.Message{}, errors.New("stale")
 	}
-	m := sdk.Message{Publisher: auditor, Kind: "report", Topic: incident, Subject: auditor, ReplyTo: &sdk.MessageRef{Publisher: instance, ID: id}, Payload: []byte(`{"synthetic":false,"status":"ready","message":"` + id + `"}`)}
+	m := sdk.Message{Publisher: auditor, Kind: "report", Topic: incident, Subject: auditor, ReplyTo: &sdk.MessageRef{Publisher: instance, ID: id}, Payload: []byte(`{"synthetic":false,"status":"ready","roleman_manage_page_200":true,"roleman_read_state_200":true,"message":"` + id + `"}`)}
 	switch s.fail {
 	case "publisher":
 		m.Publisher = "other"
@@ -100,6 +100,11 @@ func (s *simulated) Receive(context.Context) (sdk.Message, error) {
 		m.Recipient = &other
 	case "correlation":
 		m.ReplyTo.ID = strings.Repeat("b", 32)
+	case "legacy":
+		m.Payload = []byte(strings.Replace(string(m.Payload), `"roleman_manage_page_200":true,"roleman_read_state_200":true,`, "", 1))
+	case "page", "state":
+		field := map[string]string{"page": "roleman_manage_page_200", "state": "roleman_read_state_200"}[s.fail]
+		m.Payload = []byte(strings.Replace(string(m.Payload), field+`":true`, field+`":false`, 1))
 	case "synthetic":
 		m.Payload = []byte(strings.Replace(string(m.Payload), "false", "true", 1))
 	case "duplicate":
@@ -122,7 +127,7 @@ func (s *simulated) Ack(context.Context, sdk.Message) error {
 }
 func TestAudit(t *testing.T) {
 	seen := map[string]bool{}
-	for _, fail := range []string{"", "retry", "old", "publish", "receive", "publisher", "kind", "subject", "topic", "missing", "origin", "recipient", "correlation", "synthetic", "duplicate", "extra", "status", "omitted", "ack"} {
+	for _, fail := range []string{"", "retry", "old", "publish", "receive", "publisher", "kind", "subject", "topic", "missing", "origin", "recipient", "correlation", "synthetic", "duplicate", "extra", "status", "omitted", "legacy", "page", "state", "ack"} {
 		t.Run("case-"+fail, func(t *testing.T) {
 			s := &simulated{t: t, fail: fail}
 			err := checkAudit(context.Background(), s)

@@ -135,7 +135,7 @@ func checkAudit(ctx context.Context, cl channel) error {
 	for {
 		m, err := cl.Receive(wait)
 		if err != nil {
-			return errors.New("AuditMan 실감사 미확인: 방어 활성 및 FrontMan·TRMan 정상 접근 증거 또는 회신 확인 필요")
+			return errors.New("AuditMan 실감사 미확인: 방어 활성 및 FrontMan·RoleMan·TRMan 정상 접근 증거 또는 회신 확인 필요")
 		}
 		if m.Publisher != auditor || m.Subject != auditor || m.Kind != "report" || m.Topic != incident || m.ReplyTo == nil || m.ReplyTo.Publisher != instance || m.Recipient != nil && *m.Recipient != instance {
 			return errors.New("검증 전용 응답의 발행자·회신 대상 불일치")
@@ -176,5 +176,7 @@ func ready(payload []byte, id string) bool {
 		fields[k] = value
 	}
 	end, err := dec.Token()
-	return err == nil && end == json.Delim('}') && dec.Decode(new(any)) == io.EOF && len(fields) == 3 && fields["synthetic"] == false && fields["status"] == "ready" && fields["message"] == id
+	return err == nil && end == json.Delim('}') && dec.Decode(new(any)) == io.EOF && len(fields) == 5 &&
+		fields["roleman_manage_page_200"] == true && fields["roleman_read_state_200"] == true &&
+		fields["synthetic"] == false && fields["status"] == "ready" && fields["message"] == id
 }

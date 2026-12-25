@@ -33,7 +33,7 @@
         "containers": [
           {
             "name": "verify-bootstrap",
-            "image": "registry.invalid/tongmun/verify-bootstrap@sha256:8a130c105e743d6a570ab66a89891e316e21a1c207542b55188fb9c003314aec",
+            "image": "registry.invalid/tongmun/verify-bootstrap@sha256:2c60c5155a197ee8cc322e4ed915a51b1d341b22a21034d322013fe941067f91",
             "imagePullPolicy": "IfNotPresent",
             "resources": {
               "requests": {
