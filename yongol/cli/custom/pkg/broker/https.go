@@ -21,6 +21,7 @@ const keyPrefix = "tmk1_"
 
 // door는 https 문의 작업이 쓰는 저장소다. closing이 닫히면 기다리던 조회를 끝낸다.
 type door struct {
+	local   *http.Server
 	roles   *roleGate
 	web     *browser
 	db      *pgxpool.Pool

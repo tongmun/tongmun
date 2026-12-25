@@ -135,7 +135,7 @@ func (c commandRequest) read(ctx context.Context, path string, q url.Values, out
 		return 503
 	}
 	req.Host = c.host
-	req.Header.Set("X-Tongmun-Email", c.key.owner)
+	req.Header.Set("X-Tongmun-Email", serviceActor(c.key.owner))
 	req.Header.Set(traceHeader, c.trace)
 	req.Header.Set("Accept", "application/json")
 	res, err := proxyTransport.RoundTrip(req)

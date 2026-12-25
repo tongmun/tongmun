@@ -151,8 +151,12 @@ func webEmail(s string) bool {
 }
 
 func (a webService) permits(email string, ws bool) bool {
+	return a.permitsSubject(email, ws, ownerAllowed(email))
+}
+
+func (a webService) permitsSubject(email string, ws, active bool) bool {
 	c := tm.NewContext()
-	c.Set("browser", facts{"registered": a.target != nil, "active": ownerAllowed(email), "allowed": slices.Contains(a.Emails, email), "ordinary": a.Group == "APP" || a.Group == "ADM", "socket": a.WS})
+	c.Set("browser", facts{"registered": a.target != nil, "active": active, "allowed": slices.Contains(a.Emails, serviceActor(email)), "ordinary": a.Group == "APP" || a.Group == "ADM", "socket": a.WS})
 	if ws {
 		return holds(c, policy.CheckingSoketHeoyong)
 	}
@@ -160,10 +164,14 @@ func (a webService) permits(email string, ws bool) bool {
 }
 
 func (b *browser) listing(ctx context.Context, email string) string {
+	return b.listingFor(ctx, email, ownerAllowed(email))
+}
+
+func (b *browser) listingFor(ctx context.Context, email string, active bool) string {
 	out := make([]map[string]any, 0, len(b.order))
 	for _, name := range b.order {
 		a := b.apps[name]
-		if name != "front" && a.permits(email, false) {
+		if name != "front" && a.permitsSubject(email, false, active) {
 			item := map[string]any{"name": name, "title": a.Title, "group": a.Group}
 			if a.Web != nil {
 				token := b.binding(ctx, a, false)

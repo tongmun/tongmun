@@ -352,7 +352,7 @@ func (a credential) role(id, action string) roleCheck {
 		return q
 	}
 	q.Actor = "frontier/" + id
-	q.Grantor = a.owner
+	q.Grantor = serviceActor(a.owner)
 	q.Conditions = valid && a.hash != "" && a.owner != ""
 	return q
 }

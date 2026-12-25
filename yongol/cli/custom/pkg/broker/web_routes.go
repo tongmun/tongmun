@@ -11,6 +11,11 @@ import (
 
 // /v1은 설치된 tongctl과 로그인 콜백이 사용한다. 브라우저 쿠키는 API 키가 아니다.
 func (b *browser) wrap(next http.Handler) http.Handler {
+	return b.routes(next, nil)
+}
+
+// 로컬 주체는 전용 루프백 리스너만 전달한다. 요청 헤더나 URL에서 선택하지 않는다.
+func (b *browser) routes(next http.Handler, local *localWeb) http.Handler {
 	ordinary := make(chan struct{}, 32)
 	reserved := make(chan struct{}, 4)
 	// 단일 Google 허용 계정만 소유자로 식별할 수 있다. 복수 계정은 자동 승격하지 않는다.
@@ -18,6 +23,10 @@ func (b *browser) wrap(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := r.URL.Path
 		ws := strings.HasPrefix(p, "/ws/")
+		if local != nil && !local.accepts(r, ws) {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
 		overflow := false
 		if !ws && p != "/health" {
 			select {
@@ -38,11 +47,11 @@ func (b *browser) wrap(next http.Handler) http.Handler {
 		}
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Referrer-Policy", "same-origin")
-		if r.TLS == nil || !strings.EqualFold(r.Host, b.host) || !cleanWebPath(r.URL) {
+		if local == nil && (r.TLS == nil || !strings.EqualFold(r.Host, b.host)) || !cleanWebPath(r.URL) {
 			w.WriteHeader(400)
 			return
 		}
-		if !browserOrigin(r, ws) {
+		if local == nil && !browserOrigin(r, ws) {
 			w.WriteHeader(403)
 			return
 		}
@@ -71,7 +80,7 @@ func (b *browser) wrap(next http.Handler) http.Handler {
 		if socket {
 			name = "front"
 		}
-		user, err := b.identify(r)
+		user, err := local.lookup(b, r.Context(), browserKey(r))
 		if err != nil {
 			w.WriteHeader(503)
 			return
@@ -97,7 +106,8 @@ func (b *browser) wrap(next http.Handler) http.Handler {
 			w.WriteHeader(403)
 			return
 		}
-		if !app.permits(user.email, ws && !socket) {
+		active := local != nil && user == local.user || ownerAllowed(user.email)
+		if !app.permitsSubject(user.email, ws && !socket, active) {
 			w.WriteHeader(403)
 			return
 		}
@@ -126,7 +136,7 @@ func (b *browser) wrap(next http.Handler) http.Handler {
 		if !ws {
 			operation = b.roles.operation(name, r.Method, p)
 		}
-		q := roleCheck{Actor: user.email, Session: user.roleID, Resource: "route/" + name, Action: operation, Conditions: user.life.Err() == nil && app.permits(user.email, ws)}
+		q := roleCheck{Actor: serviceActor(user.email), Session: user.roleID, Resource: "route/" + name, Action: operation, Conditions: user.life.Err() == nil && app.permitsSubject(user.email, ws, active)}
 		q.lease = &roleLease{trace: requestTrace(ctx)}
 		if status := b.roles.check(ctx, q); status != 200 {
 			w.WriteHeader(status)
@@ -154,13 +164,16 @@ func (b *browser) wrap(next http.Handler) http.Handler {
 			}
 		}
 		if ws {
-			go b.monitor(ctx, browserKey(r), user, cancel, q)
+			go b.monitor(ctx, browserKey(r), user, cancel, q, local)
 		}
 		listing := ""
 		if name == "front" {
-			listing = b.listing(ctx, user.email)
+			listing = b.listingFor(ctx, user.email, active)
 		}
-		proxyService(w, r.WithContext(context.WithValue(ctx, proxyTrace{}, q.lease.trace)), app.target, user.email, listing, ws)
+		if local != nil {
+			ctx = context.WithValue(ctx, localOrigin{}, "http://"+local.host)
+		}
+		proxyService(w, r.WithContext(context.WithValue(ctx, proxyTrace{}, q.lease.trace)), app.target, q.Actor, listing, ws)
 	})
 }
 
@@ -240,7 +253,7 @@ func (b *browser) ownAPI(w http.ResponseWriter, r *http.Request, next http.Handl
 }
 
 // 허용 목록과 2단계 인증 등록이 유지되는 동안만 장기 연결을 둔다.
-func (b *browser) monitor(ctx context.Context, key string, user *webSession, cancel context.CancelCauseFunc, q roleCheck) {
+func (b *browser) monitor(ctx context.Context, key string, user *webSession, cancel context.CancelCauseFunc, q roleCheck, local *localWeb) {
 	expiry := time.AfterFunc(time.Until(q.lease.until), func() { cancel(context.DeadlineExceeded) })
 	defer expiry.Stop()
 	tick := time.NewTicker(recheck)
@@ -250,7 +263,7 @@ func (b *browser) monitor(ctx context.Context, key string, user *webSession, can
 		case <-ctx.Done():
 			return
 		case <-tick.C:
-			current, err := b.lookup(ctx, key)
+			current, err := local.lookup(b, ctx, key)
 			if err != nil {
 				cancel(err)
 				return

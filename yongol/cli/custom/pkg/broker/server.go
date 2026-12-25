@@ -96,6 +96,10 @@ func Open(c tm.Context, _ tm.Backing) error {
 	if web != nil && !secure {
 		return badServices
 	}
+	local, err := localSettings(web)
+	if err != nil {
+		return err
+	}
 	ctx := tm.GoContext(c)
 	// 파일은 https 문으로만 주고받는다. 루프백 평문이면 둘 곳을 열지 않는다.
 	var files *folder
@@ -159,6 +163,12 @@ func Open(c tm.Context, _ tm.Backing) error {
 			stop()
 			return badServices
 		}
+		ui, err := local.start(life, web)
+		if err != nil {
+			stop()
+			db.Close()
+			return err
+		}
 		desk := async.NewHub(nil, nil) // 8444의 키 전용 연결만 맡는다
 		serve.OnHTTP(func(next http.Handler) http.Handler {
 			next = roles.keyAPI(db, next)
@@ -174,7 +184,7 @@ func Open(c tm.Context, _ tm.Backing) error {
 				next.ServeHTTP(w, r)
 			})
 		})
-		opened.Store(&door{roles: roles, db: db, closing: life.Done(), stop: stop, desk: desk, files: files, web: web})
+		opened.Store(&door{local: ui, roles: roles, db: db, closing: life.Done(), stop: stop, desk: desk, files: files, web: web})
 		if files != nil {
 			go tidyFiles(ctx, db, files)
 		}
@@ -188,6 +198,11 @@ func Close(tm.Context, tm.Backing) error {
 		d.stop()
 		// 생성된 서버는 이 hub를 모르므로 여기서 닫는다. 시한을 넘긴 연결은 hub가 끊는다.
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		if d.local != nil {
+			if d.local.Shutdown(ctx) != nil {
+				d.local.Close()
+			}
+		}
 		d.desk.Shutdown(ctx)
 		cancel()
 		if d.web != nil {
