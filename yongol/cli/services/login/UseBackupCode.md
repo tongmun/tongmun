@@ -6,6 +6,7 @@
 
 ## tangdown:참조
 
+- `관측` 은 `consumer/pkg/broker` 에서 참조한다
 - `로그인` 은 `consumer/pkg/login` 에서 참조한다
 - `mfa` 은 `yongol/mfa` 에서 참조한다
 - `모델` 은 `yongol/model` 에서 참조한다
@@ -36,5 +37,6 @@
   5. {claims: {id: 맥락["users"]["id"], email: 맥락["users"]["email"]}, code: 맥락["request"]["code"]} 로 `mfa`.`UseBackupCode` 해서 {failed: 맥락["mfa"]["failed"], claims: 맥락["mfa"]["claims"]} 에 쓴다
   6. `UseBackupCode 실패` 면 {code: 401, message: "코드가 맞지 않습니다"} 로 `error`.`Response` 한다
   7. {claims: 맥락["mfa"]["claims"]} 로 `인증`.`IssueToken` 해서 {access-token: 맥락["token"]} 에 쓴다
-  8. {name: "Cache-Control", value: "no-store"} 로 `response`.`Header` 한다
-  9. {access-token: 맥락["token"]} 로 `response`.`JSON` 한다
+  8. {token: 맥락["token"]} 로 `관측`.`ObserveMFA` 한다
+  9. {name: "Cache-Control", value: "no-store"} 로 `response`.`Header` 한다
+  10. {access-token: 맥락["token"]} 로 `response`.`JSON` 한다

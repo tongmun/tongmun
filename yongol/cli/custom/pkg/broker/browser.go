@@ -54,10 +54,12 @@ type browser struct {
 	apps     map[string]webService
 	order    []string
 
-	db       *pgxpool.Pool
-	mu       sync.Mutex
-	sessions map[string]*webSession
-	setup    *setupCheck
+	db          *pgxpool.Pool
+	mu          sync.Mutex
+	sessions    map[string]*webSession
+	setup       *setupCheck
+	installDone bool
+	started     time.Time
 }
 
 type webSession struct {
@@ -75,7 +77,7 @@ func browserConfig(raw, redirect string) (*browser, error) {
 	if err != nil || site.Scheme != "https" || site.Host == "" || site.User != nil || site.RawQuery != "" || site.Fragment != "" || site.Path != "/v1/login" {
 		return nil, badServices
 	}
-	b := &browser{host: site.Host, apps: map[string]webService{}, sessions: map[string]*webSession{}}
+	b := &browser{started: time.Now().Truncate(time.Second), host: site.Host, apps: map[string]webService{}, sessions: map[string]*webSession{}}
 	var fields []map[string]json.RawMessage
 	if !utf8.ValidString(raw) || json.Unmarshal([]byte(raw), &fields) != nil {
 		return nil, badServices

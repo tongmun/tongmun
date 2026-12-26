@@ -1,43 +1,99 @@
 package broker
 
 import (
-	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"log/slog"
 	"mime"
 	"net/http"
 	"os"
+	"strings"
+	"sync/atomic"
 	"time"
+	"tongmun/internal/tangdown/cli/services/policy"
+
+	"github.com/gin-gonic/gin"
+	tm "github.com/tangine/tangine/go/pkg/tangine"
 )
 
-// 설치 확인은 기존 인증과 인가를 모두 마친 웹 요청의 결과만 관측한다.
-// 설치당 관리자는 한 명이다. 재시도는 직전 대기를 대체하며 파드가 바뀌면 재시도한다.
+// 설치 시 가장 최근에 Google 인증을 마친 한 사람의 토큰 해시만 보관한다.
+// 두 단계의 교환은 기존 인증 처리가 성공한 뒤에만 관측하며 인증 결과를 바꾸지 않는다.
+type installLogin struct{ generation, pending, access string }
+
+var latestLogin atomic.Pointer[installLogin]
+
+func installation() string {
+	id := os.Getenv("TONGMUN_INSTALL_ID")
+	if len(id) != 64 || strings.ToLower(id) != id {
+		return ""
+	}
+	if _, err := hex.DecodeString(id); err != nil {
+		return ""
+	}
+	return id
+}
+
+func ObserveGoogle(c tm.Context, args tm.Backing) error {
+	id := installation()
+	if id != "" {
+		if token, err := tm.Arg[string](c, args, "token"); err == nil && token != "" {
+			latestLogin.Store(&installLogin{generation: id, pending: digest([]byte(token))})
+		}
+	}
+	return nil
+}
+
+func bearerHash(r *http.Request) string {
+	if r == nil || len(r.Header.Values("Authorization")) != 1 {
+		return ""
+	}
+	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if !ok || token == "" {
+		return ""
+	}
+	return digest([]byte(token))
+}
+
+func ObserveMFA(c tm.Context, args tm.Backing) error {
+	login := latestLogin.Load()
+	if login == nil || login.pending == "" {
+		return nil
+	}
+	r, _ := tm.GoContext(c).Value(gin.ContextRequestKey).(*http.Request)
+	if bearerHash(r) == login.pending {
+		if token, err := tm.Arg[string](c, args, "token"); err == nil && token != "" {
+			latestLogin.CompareAndSwap(login, &installLogin{generation: login.generation, access: digest([]byte(token))})
+		}
+	}
+	return nil
+}
+
 type setupCheck struct {
-	session, proof string
-	expires        time.Time
-	root, home     bool
+	session, installation string
+	expires               time.Time
+	root, home            bool
 }
 
 func (b *browser) beginSetup(r *http.Request, email, session string, tokenExpiry time.Time) {
-	vals := r.Header.Values("Tongctl-Setup")
-	if len(vals) != 1 || len(vals[0]) != 64 || email == "" || email != os.Getenv("TONGMUN_OIDC_ALLOWED_EMAILS") {
+	login := latestLogin.Load()
+	if login == nil || login.access == "" || login.access != bearerHash(r) {
 		return
 	}
-	nonce, err := hex.DecodeString(vals[0])
-	if err != nil {
+	owner := os.Getenv("TONGMUN_REMOTE_ADMIN")
+	c := tm.NewContext()
+	c.Set("install", facts{
+		"generation": login.generation != "" && login.generation == installation(),
+		"admin":      webEmail(email) && email == os.Getenv("TONGMUN_OIDC_ALLOWED_EMAILS") && (owner == "" || owner == email),
+		"fresh":      !tokenExpiry.Add(-15 * time.Minute).Before(b.started),
+	})
+	if !holds(c, policy.CheckingSeolchiRogeuin) || !latestLogin.CompareAndSwap(login, nil) {
 		return
 	}
-	start := time.Unix(int64(binary.BigEndian.Uint64(nonce)), 0)
-	now := time.Now()
-	// 통문 웹 액세스 토큰은 15분이다. 기존 쿠키나 확인 시작 전의 토큰으로는 처리하지 않는다.
-	if start.After(now) || now.Sub(start) >= 10*time.Minute || tokenExpiry.Add(-15*time.Minute).Before(start) {
-		return
-	}
-	proof := digest([]byte("tongctl.setup.v1\n" + vals[0] + "\n" + b.host + "\n" + email))
 	b.mu.Lock()
-	b.setup = &setupCheck{session: session, proof: proof, expires: start.Add(10 * time.Minute)}
-	b.mu.Unlock()
+	defer b.mu.Unlock()
+	if !b.installDone {
+		b.setup = &setupCheck{session: session, installation: login.generation, expires: tokenExpiry}
+	}
 }
 
 type setupResponse struct {
@@ -114,6 +170,7 @@ func (b *browser) finishSetup(w *setupResponse, path, actor string) {
 		return
 	}
 	b.setup = nil
+	b.installDone = true
 	b.mu.Unlock()
-	slog.Info("tongmun.setup.ready", "proof", check.proof)
+	slog.Info("tongmun.install.ready", "installation", check.installation)
 }

@@ -8,6 +8,7 @@
 
 ## tangdown:참조
 
+- `관측` 은 `consumer/pkg/broker` 에서 참조한다
 - `로그인` 은 `consumer/pkg/login` 에서 참조한다
 - `외부` 는 `yongol/oidc` 에서 참조한다
 - `mfa` 은 `yongol/mfa` 에서 참조한다
@@ -37,5 +38,6 @@
   4. {id: 맥락["new-id"], issuer: 맥락["who"]["issuer"], subject: 맥락["who"]["subject"], email: 맥락["who"]["email"]} 로 `모델`.`UserSignIn` 해서 {result: 맥락["users"]} 에 쓴다
   5. `FinishLogin 저장됨` 이 아니면 {code: 503, message: "사용자를 저장하지 못했습니다"} 로 `error`.`Response` 한다
   6. {claims: {id: 맥락["users"]["id"], email: 맥락["users"]["email"]}} 로 `mfa`.`Next` 해서 {next: 맥락["next"]["next"], token: 맥락["next"]["token"]} 에 쓴다
-  7. {name: "Cache-Control", value: "no-store"} 로 `response`.`Header` 한다
-  8. {next: 맥락["next"]["next"], token: 맥락["next"]["token"]} 로 `response`.`JSON` 한다
+  7. {token: 맥락["next"]["token"]} 로 `관측`.`ObserveGoogle` 한다
+  8. {name: "Cache-Control", value: "no-store"} 로 `response`.`Header` 한다
+  9. {next: 맥락["next"]["next"], token: 맥락["next"]["token"]} 로 `response`.`JSON` 한다
