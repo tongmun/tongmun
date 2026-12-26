@@ -24,6 +24,12 @@
 
 두 Issuer는 `tongmun` 네임스페이스에 미리 준비한다. 각 Secret은 `tls.crt`와 `tls.key`를 제공한다. 클라이언트를 검증할 CA는 별도 ConfigMap `tongmun-client-ca`의 `client-ca.crt`로 제공한다. 기존 `tongmun-tls`와 `tongmun-pki`는 건드리지 않는다. 신규 Certificate를 만들기 전에 대상 Secret이 이미 있으면 설치를 중단한다. 기존 Certificate는 발급자·대상·신원·용도·소유권이 일치하는 경우에만 그대로 둔다. 기존 Secret을 임의로 인수하지 않는다. 갱신 시 개인키가 바뀔 수 있으므로 위임 인증서 지문을 고정한 수신자는 승인된 지문 교체와 재접속 절차가 필요하다.
 
+## 고급 3의 CertMan 신원
+
+고급 3에서 CertMan을 설치해도 `trust-bootstrap`의 두 관리자 Secret과 RBAC 범위는 그대로 둔다. 이 Job에는 CertMan의 CA, 개인키, MsgMan DB 접근 권한을 제공하지 않는다.
+
+설치기가 고급 3에만 준비할 별도 신원은 `spiffe://tongmun.com/ns/certman/sa/certman`이다. CertMan은 `certman` 네임스페이스의 `certman-client-tls`와 `certman-msgman-ca`를 사용해 MsgMan 내부 WSS에 직접 연결한다. 인스턴스 `certman`의 `certman.status` 발행 전용 승인과 빈 구독 목록은 MsgMan의 `sql-bootstrap`에서 검증해야 한다. 관리자 등록 성공만으로 이 연결이나 발행을 확인할 수 없다.
+
 ## 오프라인 산출물
 
 용골 프로젝트는 `yongol/`에 있다. 용골 검사 후 새 출력 폴더로 생성해 `artifacts/backend`에서 `go test -race ./pkg/bootstrap`을 실행한다. `CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -buildvcs=false -ldflags="-s -w -buildid=" -o trust-bootstrap ./cmd/trust-bootstrap`으로 만든 단일 바이너리를 사용한다. 전용 scratch 이미지의 사용자와 고정 진입점은 Dockerfile을 따른다. Kubernetes 명령과 인수를 덮어쓰지 않는다.
